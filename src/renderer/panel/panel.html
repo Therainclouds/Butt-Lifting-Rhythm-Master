@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>提臀大师</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'none'; object-src 'none'" />
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="brand-dot">♥</span><span>提臀大师</span></div>
+      <button id="btn-hide" class="icon-btn" title="收起到托盘">收起</button>
+    </header>
+
+    <main class="main">
+      <section class="timer-block">
+        <div class="focus"><div class="ring-wrap">
+          <svg class="ring" viewBox="0 0 160 160">
+            <circle class="ring-bg" cx="80" cy="80" r="70" />
+            <circle id="ring-progress" class="ring-fg" cx="80" cy="80" r="70" />
+          </svg>
+          <div class="ring-center">
+            <div id="time-display" class="time-display">25:00</div>
+            <div id="phase-caption" class="phase-caption">准备开始专注</div>
+          </div>
+        </div>
+        <img src="../../../assets/pidun/portrait.png" alt="屁墩" /></div>
+        <div class="controls">
+          <button id="btn-toggle" class="btn btn-gold">开始专注</button>
+          <button id="btn-skip" class="btn btn-ghost">跳过</button>
+        </div>
+        <button id="btn-rhythm" class="btn btn-rhythm">▶ 开始 1 分钟提臀节奏</button>
+      </section>
+
+      <section class="settings">
+        <h2>专注与节拍</h2>
+        <div class="field">
+          <label>专注时长 <span id="val-workMinutes" class="val">25 分钟</span></label>
+          <input type="range" min="1" max="120" step="1" data-path="timer.workMinutes" />
+        </div>
+        <div class="field">
+          <label>久坐提醒</label>
+          <select data-path="reminder.nudgeEveryMinutes">
+            <option value="0">关闭</option><option value="5">每 5 分钟</option>
+            <option value="10">每 10 分钟</option><option value="15">每 15 分钟</option>
+            <option value="20">每 20 分钟</option><option value="30">每 30 分钟</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>节拍速度 <span id="val-bpm" class="val">108 BPM</span></label>
+          <input type="range" min="80" max="140" step="2" data-path="rhythm.bpm" />
+        </div>
+        <div class="field">
+          <label>节拍来源</label>
+          <select data-path="rhythm.audioMode">
+            <option value="internal">内置合成鼓点</option>
+            <option value="bgm-sync">跟随网易云音乐</option>
+          </select>
+        </div>
+        <div class="toggles">
+          <label class="check-row"><input type="checkbox" data-path="reminder.sound" /> 提示音</label>
+          <label class="check-row"><input type="checkbox" data-path="reminder.dnd" /> 免打扰</label>
+          <label class="check-row"><input type="checkbox" data-path="reminder.clickThrough" /> 鼠标穿透</label>
+        </div>
+      </section>
+
+      <footer class="foot">
+        <span id="foot-hint">单拍 · 双拍 · 长短交替</span>
+        <span id="foot-stats" class="foot-stats">今日节奏 0 次</span>
+      </footer>
+    </main>
+  </div>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

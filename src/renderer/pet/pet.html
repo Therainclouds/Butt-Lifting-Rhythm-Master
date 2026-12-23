@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>提臀大师 · 桌面宠物</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-uYoE0b7smQc4zSoEAVIPmf4+ZlxoIAfZWNzL+4IoJRQ='; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'" />
+  <link rel="stylesheet" href="../assets/pudding/pudding.css" />
+  <link rel="stylesheet" href="pet.css" />
+</head>
+<body class="mode-compact">
+  <div id="stage">
+    <div id="pet-wrap" title="拖动我 · 双击打开控制面板 · 右键更多操作">
+      <div id="bubble" class="bubble hidden"></div>
+      <div id="cat-host" class="cat-host"></div>
+      <div id="timer-badge" class="timer-badge">25:00</div>
+    </div>
+
+    <div id="invite-card" class="card invite-card hidden">
+      <div id="invite-cat" class="invite-cat"></div>
+      <div class="invite-body">
+        <div class="invite-kicker">久坐提醒</div>
+        <div id="invite-title" class="invite-title">久坐很久了，该提臀了</div>
+        <div class="invite-actions">
+          <button id="btn-invite-start" class="btn btn-primary">开始 1 分钟</button>
+          <button id="btn-invite-dismiss" class="btn btn-ghost">稍后</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="rhythm-card" class="card rhythm-card hidden">
+      <div class="rhythm-head">
+        <span id="pattern-name" class="rhythm-kicker">轻快单拍</span>
+        <span id="rhythm-bpm" class="rhythm-bpm">108 BPM</span>
+        <span id="rhythm-remain" class="rhythm-remain">60s</span>
+      </div>
+
+      <div class="figure-row">
+        <div id="rhythm-pet"></div>
+        <svg id="sit-figure" viewBox="0 0 120 88" xmlns="http://www.w3.org/2000/svg" aria-label="坐姿提臀示意">
+          <defs>
+            <radialGradient id="hipGlow">
+              <stop offset="0%" stop-color="#ffe08a" stop-opacity=".95" />
+              <stop offset="55%" stop-color="#f2c14e" stop-opacity=".45" />
+              <stop offset="100%" stop-color="#f2c14e" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+          <line x1="10" y1="80" x2="110" y2="80" stroke="#3a3328" stroke-width="1.2" />
+          <path d="M10 43 H43 M43 30 V56 M43 56 H78 M47 56 V80 M74 56 V80" fill="none" stroke="#4b4335" stroke-width="1.6" stroke-linecap="round" />
+          <circle class="hip-halo" cx="64" cy="55" r="20" fill="url(#hipGlow)" />
+          <circle cx="66" cy="18" r="6" fill="none" stroke="#f5eedc" stroke-width="1.8" />
+          <path d="M66 24 L62 55 M65 31 L48 43 M62 55 H77 V80" fill="none" stroke="#f5eedc" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          <circle class="hip-core" cx="62" cy="55" r="6" fill="none" stroke="#f2c14e" stroke-width="1.8" />
+        </svg>
+      </div>
+
+      <div class="action-row">
+        <div id="rhythm-action" class="rhythm-action">夹住</div>
+        <div id="rhythm-hint" class="rhythm-hint">坐稳夹紧臀部 1 拍，自然呼吸</div>
+      </div>
+
+      <div id="rhythm-board" class="rhythm-board"></div>
+
+      <div class="rhythm-foot">
+        <div class="progress-track"><div id="rhythm-progress" class="progress-fill"></div></div>
+        <div class="foot-row">
+          <span id="rhythm-count" class="rhythm-count">第 1 次</span>
+          <span class="foot-actions">
+            <button id="btn-rhythm-pause" class="btn btn-small">暂停</button>
+            <button id="btn-rhythm-stop" class="btn btn-small btn-ghost">结束</button>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <div id="ctx-menu" class="ctx-menu hidden">
+      <button data-act="timer:toggle">开始 / 暂停番茄钟</button>
+      <button data-act="rhythm:start">1 分钟提臀节奏</button>
+      <button data-act="pet:openPanel">打开控制面板</button>
+      <button data-act="reminder:toggleDnd">切换免打扰</button>
+      <button data-act="ui:toggleClickThrough">切换鼠标穿透</button>
+      <button data-act="app:quit">退出</button>
+    </div>
+  </div>
+  <script type="importmap">{"imports":{"three":"../../../node_modules/three/build/three.module.js"}}</script>
+  <script src="../assets/pudding/pudding.js"></script>
+  <script type="module" src="pet.js"></script>
+</body>
+</html>

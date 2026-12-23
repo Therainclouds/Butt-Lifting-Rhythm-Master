@@ -1,0 +1,48 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root { --ink: #45281e; --muted: #805f54; --line: #f4ddcf; --orange: #fc803c; }
+body {
+  font: 13px "Microsoft YaHei UI", sans-serif; color: var(--ink);
+  background: radial-gradient(circle at 95% 8%, #ffd7bc, transparent 43%), linear-gradient(145deg,#fff9ef,#fff1e9 64%,#ffe3e7);
+}
+.app { max-width: 560px; margin: auto; padding: 16px 20px; min-height: 100vh; display: flex; flex-direction: column; }
+.topbar,.foot,.focus,.field label,.toggles { display: flex; justify-content: space-between; align-items: center; }
+.brand { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 900; }
+.brand-dot { background: linear-gradient(145deg,#ffae47,#ff6860); color: white; border-radius: 10px; width: 28px; line-height: 28px; text-align: center; }
+button,select,input { font: inherit; cursor: pointer; }
+button { border: 0; color: inherit; background: #ffffffac; border-radius: 14px; font-weight: bold; transition: transform .14s,filter .14s; }
+button:hover { filter: brightness(.96); transform: translateY(-1px); }
+button:active { transform: scale(.97); }
+.icon-btn { font-size: 12px; padding: 6px 13px; color: var(--muted); }
+.main { display: flex; flex-direction: column; flex: 1; gap: 14px; }
+.focus { height: 162px; position: relative; justify-content: center; }
+.focus img { width: 48%; max-width: 176px; transform: scaleX(-1); filter: drop-shadow(0 9px 6px #bc512629); }
+.ring-wrap { position: relative; width: 48%; max-width: 158px; aspect-ratio: 1; }
+.ring { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring-bg,.ring-fg { fill: none; stroke: white; stroke-width: 8; }
+.ring-fg { stroke: var(--orange); stroke-linecap: round; stroke-dasharray: 439.82; transition: stroke-dashoffset .3s linear; }
+.ring-center { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.time-display { font: 800 37px "Segoe UI",sans-serif; font-variant-numeric: tabular-nums; }
+.phase-caption { color: var(--muted); font-size: 11px; }
+.controls { display: flex; gap: 10px; }
+.btn { height: 40px; font-size: 14px; }
+.btn-gold { background: linear-gradient(110deg,#ffb151,#ff8951); flex: 1; color: #4b210f; }
+.btn-ghost { padding: 0 24px; }
+.btn-rhythm { width: 100%; height: 46px; margin-top: 10px; color: #fff; background: linear-gradient(115deg,#e84a65,#d83466); box-shadow: 0 6px 14px #db315328; }
+.btn-rhythm.active { background: #653345; }
+.settings { background: #ffffffb8; border: 1px solid white; border-radius: 21px; padding: 14px 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 13px 20px; }
+h2,.toggles { grid-column: 1/-1; }
+h2 { font-size: 14px; }
+.field { display: grid; grid-template-rows: 18px 30px; align-items: center; gap: 4px; font-size: 12px; min-width: 0; }
+.val,.foot-stats { color: #ad4412; font-weight: bold; }
+input[type=range] { width: 100%; height: 5px; appearance: none; background: #f5dbca; border-radius: 10px; }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 15px; height: 15px; border-radius: 50%; background: var(--orange); box-shadow: 0 1px 4px #c3603055; }
+select { width: 100%; background: #fffaf6; border: 1px solid var(--line); border-radius: 9px; padding: 5px; color: var(--ink); }
+.toggles { border-top: 1px solid var(--line); padding-top: 12px; }
+.check-row { display: flex; align-items: center; gap: 5px; cursor: pointer; font-size: 12px; }
+.check-row input { appearance: none; width: 28px; height: 17px; padding: 3px; border-radius: 15px; background: #ddcdc6; }
+.check-row input::before { content: ""; display: block; background: white; width: 11px; height: 11px; border-radius: 50%; transition: transform .18s; }
+.check-row input:checked { background: #f47537; }
+.check-row input:checked::before { transform: translateX(11px); }
+.foot { margin-top: auto; padding: 0 4px; font-size: 12px; color: var(--muted); }
+@media (max-height: 580px) { .focus { height: 140px; } .focus img,.ring-wrap { max-width: 136px; } .main { gap: 8px; } .app { padding: 10px 14px; } }

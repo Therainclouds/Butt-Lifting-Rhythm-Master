@@ -1,0 +1,127 @@
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+:root {
+  --bg: #fff8ef; --line: #f2d9c6; --gold: #ca4e18; --gold-soft: #933449;
+  --text: #45281e; --muted: #815f55;
+}
+html, body {
+  width: 100%; height: 100%; background: transparent; overflow: hidden;
+  font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+}
+#stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+
+/* ---------- 紧凑态：屁墩 ---------- */
+#pet-wrap {
+  position: relative; width: 160px; height: 174px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; cursor: grab;
+}
+#pet-wrap:active { cursor: grabbing; }
+.cat-host { width: 160px; height: 160px; }
+.cat-host .cat { width: 100%; height: 100%; display: block; filter: drop-shadow(0 6px 12px rgba(0,0,0,.45)); }
+.timer-badge {
+  position: absolute; bottom: 3px; right: 6px; background: var(--bg);
+  border: 1px solid rgba(242,193,78,.45); color: var(--gold);
+  font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums;
+  padding: 2px 7px; border-radius: 999px; opacity: 0; transition: opacity .25s;
+}
+.state-work .timer-badge { opacity: 1; }
+.bubble {
+  position: absolute; top: 1px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  background: var(--bg); border: 1px solid rgba(242,193,78,.6); border-radius: 10px;
+  padding: 6px 10px; font-size: 11px; font-weight: 700; color: var(--gold-soft);
+  box-shadow: 0 6px 18px rgba(0,0,0,.5); z-index: 8;
+  animation: pop-in .22s ease-out;
+}
+@keyframes pop-in { from { opacity: 0; transform: translateX(-50%) scale(.9); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
+
+/* ---------- 邀请卡 ---------- */
+.card {
+  position: absolute; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 16px; box-shadow: inset 0 0 0 1px #fff; color: var(--text);
+}
+.invite-card { background: linear-gradient(120deg,#ffe5c7,#fff9f4 54%,#ffe1e7); inset: 2px; display: flex; align-items: center; gap: 4px; padding: 8px 12px 8px 6px; }
+.invite-cat { width: 94px; height: 94px; flex: none; }
+.invite-cat .cat { width: 100%; height: 100%; display: block; }
+.invite-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.invite-kicker { font-size: 10px; font-weight: 800; color: var(--gold); letter-spacing: 1px; }
+.invite-title { font-size: 13px; font-weight: 800; line-height: 1.35; white-space: nowrap; }
+.invite-actions { display: flex; gap: 6px; margin-top: 4px; }
+.btn {
+  border: none; border-radius: 9px; padding: 7px 12px; font-size: 11px; font-weight: 800;
+  cursor: pointer; font-family: inherit; transition: transform .12s, filter .15s;
+}
+.btn:active { transform: scale(.96); }
+.btn-primary { background: linear-gradient(110deg,#e84a65,#d83466); color: white; }
+.btn-ghost { background: white; color: var(--muted); border: 1px solid var(--line); }
+.btn-small { padding: 6px 12px; font-size: 12px; background: #ffdcc4; color: var(--text); }
+.btn-small.btn-ghost { background: white; }
+
+/* ---------- 节奏态：竖屏单轨 ---------- */
+.rhythm-card {
+  inset: 2px; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 10px;
+  background: radial-gradient(ellipse 78% 36% at 50% 19%, #fffdf5, transparent 72%), linear-gradient(#ffe3c9, #fff8f1 48%, #ffe5e7);
+}
+.rhythm-head { display: flex; align-items: baseline; gap: 8px; }
+.rhythm-kicker { padding: 5px 10px; background: #fff9f2; border-radius: 12px; font-size: 12px; font-weight: 800; color: var(--muted); letter-spacing: .5px; }
+.rhythm-bpm { font-size: 12px; font-weight: 700; color: var(--gold); margin-left: auto; }
+.rhythm-remain { font-size: 20px; font-weight: 900; color: var(--gold); font-variant-numeric: tabular-nums; }
+.figure-row { display: flex; justify-content: center; height: 86px; }
+#stage canvas[aria-label="屁墩"] { display: block; width: 100%; height: 100%; pointer-events: none; filter: drop-shadow(0 4px 4px rgba(0,0,0,.22)); }
+.figure-row:has(#rhythm-pet canvas) { height: 156px; }
+#rhythm-pet { width: 156px; height: 156px; }
+#rhythm-pet:empty, #rhythm-pet:not(:empty) + #sit-figure { display: none; }
+.is-lift #rhythm-pet { background: radial-gradient(ellipse at 50% 67%, #ff976c66, transparent 56%); }
+#sit-figure { width: 124px; height: 86px; overflow: visible; }
+.hip-halo { transform-origin: 62px 55px; transform-box: view-box; opacity: .35; transition: opacity .08s, transform .08s; }
+.hip-core { opacity: .55; transition: opacity .08s; }
+.rhythm-card.is-lift .hip-halo { opacity: 1; transform: scale(1.22); }
+.rhythm-card.is-lift .hip-core { opacity: 1; stroke: var(--gold-soft); }
+.action-row { text-align: center; }
+.rhythm-action { font-size: 28px; font-weight: 900; letter-spacing: 3px; line-height: 1.1; color: var(--muted); transition: color .08s; }
+.rhythm-card.is-lift .rhythm-action { color: #cf2856; }
+.rhythm-hint { margin-top: 3px; font-size: 12px; color: var(--muted); }
+
+.rhythm-board {
+  position: relative; flex: 1; min-height: 150px; width: 100%; overflow: hidden;
+  background: repeating-linear-gradient(0deg,#ffffff80 0 1px,transparent 1px 36px), #ffe2d9;
+  border: 2px solid white; border-radius: 19px;
+}
+.track-lane { position: absolute; inset: 0 44px; background: #ffffff66; z-index: 1; }
+.note-lift {
+  position: absolute; inset: 0 6px auto; align-items: center; justify-content: center;
+  color: #70312a; font-size: 13px; font-weight: 800; border-radius: 16px;
+  background: linear-gradient(#ffc889,#ffab76); box-shadow: inset 0 2px 1px #ffffff80,0 3px 0 #eb8c60;
+}
+.note-lift.hit { color: white; background: linear-gradient(#fb6275,#d93164); box-shadow: 0 4px 12px #d8285640; }
+.judge-line { position: absolute; inset-inline: 12px; height: 3px; background: #ee7291; }
+.judge-line::before,.judge-line::after { content: ""; position: absolute; top: -3px; width: 9px; height: 9px; background: #dc3760; transform: rotate(45deg); }
+.judge-line::after { right: 0; }
+.relax-pill {
+  position: absolute; left: 50%; transform: translateX(-50%); width: 90px;
+  line-height: 25px; text-align: center; border-radius: 15px; z-index: 2;
+  font-size: 12px; font-weight: 800; color: #805449; background: white;
+}
+.is-lift .relax-pill { display: none; }
+.rhythm-foot { display: flex; flex-direction: column; gap: 7px; }
+.progress-track { height: 5px; background: #ffd3ca; border-radius: 99px; overflow: hidden; }
+.progress-fill { height: 100%; transform-origin: left; transform: scaleX(0); background: var(--gold); border-radius: 99px; }
+.foot-row { display: flex; align-items: center; justify-content: space-between; }
+.rhythm-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.foot-actions { display: flex; gap: 6px; }
+
+.hidden { display: none !important; }
+.toast {
+  position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+  background: var(--bg); border: 1px solid var(--line); color: var(--gold-soft);
+  padding: 6px 12px; border-radius: 999px; font-size: 11px; white-space: nowrap; z-index: 20;
+}
+.ctx-menu {
+  position: absolute; right: 6px; top: 6px; width: 152px; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 11px; box-shadow: 0 10px 28px rgba(0,0,0,.65);
+  padding: 5px; z-index: 30; display: flex; flex-direction: column;
+}
+.ctx-menu button {
+  border: none; background: transparent; text-align: left; padding: 5px 9px; border-radius: 7px;
+  font-size: 11px; font-family: inherit; color: var(--text); cursor: pointer;
+}
+.ctx-menu button:hover { background: #ffe0ca; color: var(--gold); }

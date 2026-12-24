@@ -1,6 +1,6 @@
 import { pickPattern } from '../renderer/shared/patterns.js';
-import { app, BrowserWindow, globalShortcut, ipcMain, powerMonitor, screen, shell } from 'electron';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell } from 'electron';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,14 @@ const ASSETS = join(ROOT, 'assets');
 const PAGES = join(ROOT, 'src', 'renderer');
 const PRELOAD = join(ROOT, 'src', 'preload', 'preload.cjs');
 
+const isMac = process.platform === 'darwin';
 const isSmoke = process.argv.includes('--smoke');
+const audioAvailable = !isMac || supportsAudioTap(process.getSystemVersion());
+
+function supportsAudioTap(version) {
+  const [major, minor] = version.split('.').map(Number);
+  return major > 14 || (major === 14 && minor >= 2);
+}
 if (isSmoke && !process.argv.some(arg => arg.startsWith('--user-data-dir='))) {
   app.setPath('userData', mkdtempSync(join(tmpdir(), 'pidun-smoke-')));
 }
@@ -30,6 +37,7 @@ let config, clock, activity, poll, inviteTimeout, trayController;
 const away = new Map();
 let petWindow = null, panelWindow = null;
 let rhythmActive = false;
+let rhythmPaused = false;
 let pattern, startedAt;
 let bgmWorker = null, bgmStatus = null;
 let petMode = 'compact';
@@ -55,11 +63,14 @@ app.whenReady().then(() => {
   const configPath = join(app.getPath('userData'), 'config.json');
   firstRun = !existsSync(configPath);
   config = new ConfigStore(configPath);
+  if (!audioAvailable && config.get().rhythm.audioMode !== 'internal') {
+    config.patch({ rhythm: { audioMode: 'internal' } });
+  }
   if (firstRun) config.save();
   clock = new ActivityClock();
 
-  app.setAppUserModelId('com.buttlifting.rhythmmaster');
-  app.setLoginItemSettings({ openAtLogin: config.get().reminder.openAtLogin });
+  if (process.platform === 'win32') app.setAppUserModelId('com.buttlifting.rhythmmaster');
+  if (!isSmoke && !isMac) app.setLoginItemSettings({ openAtLogin: config.get().reminder.openAtLogin });
 
   createPetWindow();
   createPanelWindow();
@@ -68,8 +79,17 @@ app.whenReady().then(() => {
     getState: () => ({ config: config.get(), rhythmActive }),
     onAction: handleAction
   });
-  registerShortcuts();
+  if (!isSmoke) registerShortcuts();
   registerIpc();
+  if (isMac) {
+    configureMacMenu();
+    if (!isSmoke) {
+      app.on('activate', openPanel);
+      if (firstRun) panelWindow.once('ready-to-show', openPanel);
+    }
+    screen.on('display-removed', keepPetOnScreen);
+    screen.on('display-metrics-changed', keepPetOnScreen);
+  }
   config.on('change', (cfg) => {
     if (cfg.reminder.dnd) closeInvite();
     if (petMode === 'compact' && petWindow?.getSize()[0] !== compactSize().width) setPetMode('compact');
@@ -101,19 +121,45 @@ app.whenReady().then(() => {
   if (isSmoke) {
     setTimeout(async () => {
       try {
+        const silent = process.argv.includes('--mute-audio');
+        const fullRound = process.argv.includes('--full-round');
+        const snapshot = async (name, win = petWindow) => {
+          if (!process.argv.includes('--snapshots')) return;
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const shot = await win.webContents.capturePage();
+          writeFileSync(join(app.getPath('userData'), name + '.png'), shot.toPNG());
+        };
+        if (isMac && audioAvailable) {
+          const probe = new Worker(new URL('./audio-worker.js', import.meta.url), { workerData: { probe: true } });
+          const info = await new Promise((resolve, reject) => {
+            probe.once('message', resolve);
+            probe.once('error', reject);
+            probe.once('exit', () => reject(new Error('音频组件未响应')));
+          });
+          if (info.abi !== 1 || !info.backend) throw new Error('音频组件加载失败');
+          console.log('NATIVE_OK', info);
+        }
         const petClass = await petWindow.webContents.executeJavaScript('document.body.className');
         const panelTime = await panelWindow.webContents.executeJavaScript('document.getElementById("activity-status").textContent');
-        const modelReady = await petWindow.webContents.executeJavaScript('!!document.querySelector("#cat-host canvas")');
         const onPet = code => petWindow.webContents.executeJavaScript(code);
-        const waitForPet = async code => {
-          for (let attempt = 0; attempt < 30; attempt++) {
+        const waitForPet = async (code, attempts = 40) => {
+          for (let attempt = 0; attempt < attempts; attempt++) {
             if (await onPet(code)) return true;
             await new Promise(resolve => setTimeout(resolve, 50));
           }
           return false;
         };
 
-        config.patch({ reminder: { sound: true }, rhythm: { audioMode: 'bgm-sync' } });
+        const modelReady = await waitForPet('document.querySelector("#cat-host canvas")?.width > 0', 100);
+        await snapshot('pet');
+        if (isMac) {
+          openPanel();
+          await snapshot('panel', panelWindow);
+          panelWindow.close();
+          petWindow.close();
+          if (panelWindow?.isVisible() || !petWindow?.isVisible()) throw new Error('关闭窗口行为异常');
+        }
+        config.patch({ reminder: { sound: !silent }, rhythm: { audioMode: fullRound ? 'internal' : 'bgm-sync' } });
         clock.reset(Date.now() - 60 * 60_000);
         updateActivity();
         const invite = await waitForPet('document.body.classList.contains("mode-invite")');
@@ -124,7 +170,8 @@ app.whenReady().then(() => {
           }
           return false;
         };
-        const reminderAudible = await waitForAudio();
+        const reminderAudible = silent ? null : await waitForAudio();
+        await snapshot('invite');
         await onPet('document.getElementById("btn-invite-active").click()');
         const markedActive = await waitForPet('document.body.classList.contains("mode-compact")');
         await new Promise(resolve => setTimeout(resolve, 800));
@@ -132,33 +179,41 @@ app.whenReady().then(() => {
         clock.reset(Date.now() - 60 * 60_000);
         updateActivity();
         await waitForPet('document.body.classList.contains("mode-invite")');
-        config.patch({ reminder: { sound: true } });
+        config.patch({ reminder: { sound: !silent } });
         await onPet('document.getElementById("invite-cat").dispatchEvent(new MouseEvent("dblclick"))');
         const training = await waitForPet('document.body.classList.contains("mode-rhythm")');
-        const fallbackAudible = await waitForAudio();
+        const fallbackAudible = silent ? null : await waitForAudio();
+        await snapshot('training');
+        await onPet('document.getElementById("btn-rhythm-pause").click()');
+        const paused = await waitForPet('document.getElementById("btn-rhythm-pause").textContent === "继续"');
+        await onPet('document.getElementById("btn-rhythm-pause").click()');
+        const resumed = await waitForPet('document.getElementById("btn-rhythm-pause").textContent === "暂停"');
         await onPet('document.getElementById("btn-rhythm-mini").click()');
         const mini = await waitForPet(`document.body.classList.contains('mode-mini')
           && document.querySelector('#rhythm-pet').getBoundingClientRect().height === 65
           && document.querySelector('#btn-rhythm-stop').getBoundingClientRect().bottom <= innerHeight`);
-        await onPet('window.api.invoke("rhythm:complete")');
-        const completed = await waitForPet('document.querySelector("#toast").textContent.includes("今日训练 1 次")');
+        await snapshot('mini');
+        if (!fullRound) await onPet('window.api.invoke("rhythm:complete")');
+        const completed = await waitForPet('document.querySelector("#toast").textContent.includes("今日训练 1 次")', fullRound ? 1400 : 40);
         const today = config.get().activity[new Date().toLocaleDateString('sv-SE')];
         const ok = modelReady && petClass.includes('mode-compact') && panelTime === '60 分钟后提醒'
-          && invite && markedActive && training && mini && completed && reminderAudible && fallbackAudible
-          && today.active === 1 && today.training === 1 && today.seconds === 60;
+          && invite && markedActive && training && paused && resumed && mini && completed
+          && (silent || (reminderAudible && fallbackAudible))
+          && today?.active === 1 && today.training === 1 && today.seconds === 60;
         console.log(ok ? 'SMOKE_OK' : 'SMOKE_FAIL', JSON.stringify({
-          petClass, panelTime, modelReady, invite, markedActive, training, mini, completed, reminderAudible, fallbackAudible, today
+          petClass, panelTime, modelReady, invite, markedActive, training, paused, resumed, mini, completed, fullRound, reminderAudible, fallbackAudible, today
         }));
-        app.isQuitting = true;
-        app.exit(ok ? 0 : 1);
+        if (ok) app.quit();
+        else app.exit(1);
       } catch (err) {
-        console.error('[smoke]', err.message);
+        console.error('[smoke]', err.stack);
         app.exit(1);
       }
     }, 2500);
   }
 });
 
+app.on('before-quit', () => { app.isQuitting = true; });
 app.on('window-all-closed', (e) => e.preventDefault());
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
@@ -172,6 +227,22 @@ function compactSize() {
   return { width: Math.round(160 * scale), height: Math.round(174 * scale) };
 }
 
+function fitOnScreen(bounds) {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  return {
+    ...bounds,
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height))
+  };
+}
+
+function keepPetOnScreen() {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  const old = petWindow.getBounds();
+  const next = fitOnScreen(old);
+  if (old.x !== next.x || old.y !== next.y) petWindow.setPosition(next.x, next.y);
+}
+
 function createPetWindow() {
   const cfg = config.get();
   const size = compactSize();
@@ -180,8 +251,8 @@ function createPetWindow() {
   const y = cfg.pet.y ?? (display.y + display.height - size.height - 20);
 
   petWindow = new BrowserWindow({
-    x, y,
-    width: size.width, height: size.height,
+    ...fitOnScreen({ x: Math.round(x), y: Math.round(y), ...size }),
+    acceptFirstMouse: isMac,
     frame: false, transparent: true, resizable: false, show: false,
     hasShadow: false, skipTaskbar: true, alwaysOnTop: true,
     backgroundColor: '#00000000',
@@ -192,6 +263,9 @@ function createPetWindow() {
   petWindow.setAlwaysOnTop(true, 'floating');
   petWindow.loadFile(join(PAGES, 'pet', 'pet.html'));
   petWindow.once('ready-to-show', syncPetVisibility);
+  petWindow.on('close', e => {
+    if (isMac && !app.isQuitting) e.preventDefault();
+  });
   petWindow.on('closed', () => { petWindow = null; });
   if (isDev) petWindow.webContents.openDevTools({ mode: 'detach' });
 }
@@ -215,7 +289,7 @@ function createPanelWindow() {
 }
 
 function syncBgmMode() {
-  const want = !isSmoke && rhythmActive && rhythmConfig?.audioMode === 'bgm-sync';
+  const want = !isSmoke && audioAvailable && rhythmActive && !rhythmPaused && rhythmConfig?.audioMode === 'bgm-sync';
   if (want && !bgmWorker) {
     const worker = new Worker(new URL('./audio-worker.js', import.meta.url));
     bgmWorker = worker;
@@ -312,7 +386,7 @@ function setPetMode(mode, payload = {}) {
     const bottom = Math.min(area.y + area.height, y + h);
     const nx = Math.max(area.x, right - size.width);
     const ny = Math.max(area.y, bottom - size.height);
-    petWindow.setBounds({ x: nx, y: ny, width: size.width, height: size.height }, true);
+    petWindow.setBounds({ x: nx, y: ny, width: size.width, height: size.height }, !isMac);
     petWindow.webContents.send('pet:state', { mode, ...payload });
     syncPetVisibility();
   }
@@ -321,10 +395,12 @@ function setPetMode(mode, payload = {}) {
 function startRhythm(reason = 'manual') {
   if (rhythmActive) return;
   rhythmActive = true;
+  rhythmPaused = false;
   previewUntil = 0;
   clearTimeout(inviteTimeout);
   const cfg = config.get();
   rhythmConfig = { ...cfg.rhythm, sound: cfg.reminder.sound && cfg.rhythm.sound };
+  if (!audioAvailable) rhythmConfig.audioMode = 'internal';
   syncBgmMode();
   pattern = pickPattern(pattern);
   startedAt = Date.now();
@@ -336,10 +412,36 @@ function startRhythm(reason = 'manual') {
 function stopRhythm() {
   if (!rhythmActive) return;
   rhythmActive = false;
+  rhythmPaused = false;
   syncBgmMode();
   broadcast('rhythm:stop');
   setPetMode('compact');
   trayController?.refresh();
+}
+
+function configureMacMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: '提臀大师', submenu: [
+      { role: 'about', label: '关于提臀大师' },
+      { label: '设置…', accelerator: 'Command+,', click: openPanel },
+      { type: 'separator' },
+      { role: 'hide', label: '隐藏提臀大师' },
+      { role: 'hideOthers', label: '隐藏其他' },
+      { role: 'unhide', label: '显示全部' },
+      { type: 'separator' },
+      { role: 'quit', label: '退出提臀大师' }
+    ] },
+    { label: '编辑', submenu: [
+      { role: 'undo', label: '撤销' }, { role: 'redo', label: '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切' }, { role: 'copy', label: '拷贝' },
+      { role: 'paste', label: '粘贴' }, { role: 'selectAll', label: '全选' }
+    ] },
+    { label: '窗口', submenu: [
+      { label: '打开设置', click: openPanel },
+      { role: 'minimize', label: '最小化' }, { role: 'close', label: '关闭窗口' }
+    ] }
+  ]));
 }
 
 function registerShortcuts() {
@@ -350,8 +452,10 @@ function registerShortcuts() {
 
 function openPanel() {
   if (!panelWindow) return;
+  if (isMac && app.isHidden()) app.show();
   if (panelWindow.isMinimized()) panelWindow.restore();
   panelWindow.show();
+  panelWindow.focus();
 }
 
 function handleAction(action, payload) {
@@ -400,7 +504,7 @@ function handleAction(action, payload) {
 function registerIpc() {
   ipcMain.handle('app:getState', () => ({
     config: config.get(),
-    activity, firstRun, rhythmConfig,
+    activity, firstRun, rhythmConfig, audioAvailable,
     rhythmActive, pattern, startedAt,
     petMode,
     bgm: bgmStatus || { supported: true, playing: false, bpm: config.get().rhythm.bpm, source: 'internal' }
@@ -412,7 +516,9 @@ function registerIpc() {
   ipcMain.handle('config:patch', (_e, partial) => {
     const { intervalMinutes, openAtLogin } = config.get().reminder;
     const cfg = config.patch(partial);
-    if (openAtLogin !== cfg.reminder.openAtLogin) app.setLoginItemSettings({ openAtLogin: cfg.reminder.openAtLogin });
+    if (openAtLogin !== cfg.reminder.openAtLogin && !isSmoke && (!isMac || app.isPackaged)) {
+      app.setLoginItemSettings({ openAtLogin: cfg.reminder.openAtLogin });
+    }
     trayController.refresh();
     if (intervalMinutes !== cfg.reminder.intervalMinutes) {
       clock.reset(Date.now());
@@ -430,6 +536,11 @@ function registerIpc() {
       return true;
     });
   }
+  ipcMain.handle('rhythm:paused', (_event, paused) => {
+    if (!rhythmActive || typeof paused !== 'boolean') return;
+    rhythmPaused = paused;
+    syncBgmMode();
+  });
   ipcMain.handle('rhythm:complete', () => {
     if (!rhythmActive) return false;
     const cfg = config.recordActivity('training', rhythmConfig.durationSeconds);

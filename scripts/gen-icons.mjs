@@ -1,5 +1,7 @@
 import { deflateSync } from 'node:zlib';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -82,6 +84,22 @@ function render(size) {
     }
   }
   return encodePNG(size, buf);
+}
+// Render the original design at each native Mac resolution.
+if (process.argv.includes('--mac')) {
+  const dir = mkdtempSync(join(tmpdir(), 'pidun-icon-'));
+  const set = join(dir, 'AppIcon.iconset');
+  try {
+    mkdirSync(set);
+    for (const size of [16, 32, 128, 256, 512]) {
+      writeFileSync(join(set, `icon_${size}x${size}.png`), render(size));
+      writeFileSync(join(set, `icon_${size}x${size}@2x.png`), render(2 * size));
+    }
+    execFileSync('/usr/bin/iconutil', ['-c', 'icns', set, '-o', join(outDir, 'icon.icns')]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  process.exit(0);
 }
 const png256 = render(256);
 const png64 = render(64);

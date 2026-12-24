@@ -9,6 +9,7 @@
     "dev": "electron . --dev",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
+    "dist:mac": "bash scripts/build-mac.sh",
     "icons": "node scripts/gen-icons.mjs",
     "check": "node scripts/check.mjs"
   },
@@ -36,6 +37,7 @@
       }
     ],
     "asarUnpack": [
+      "**/koffi/**/*.node",
       "**/system-loopback/prebuilds/**",
       "**/loopback-capture/prebuilds/**"
     ],
@@ -49,7 +51,19 @@
       "target": [
         "dmg"
       ],
-      "icon": "assets/icon.icns"
+      "category": "public.app-category.healthcare-fitness",
+      "icon": "assets/icon.icns",
+      "extendInfo": {
+        "NSAudioCaptureUsageDescription": "选择「跟随电脑音频」后，仅在训练时于本机分析系统播放声音的节拍，不保存或上传音频。"
+      },
+      "files": [
+        "package.json",
+        "!node_modules/system-loopback/prebuilds/!(darwin-${arch}){,/**/*}",
+        "!node_modules/koffi/build/koffi/!(darwin_${arch}){,/**/*}",
+        "!node_modules/koffi/{src,doc,vendor,tools}/**/*",
+        "!node_modules/three/src/**/*",
+        "!node_modules/three/build/*{.min.js,.cjs,.webgpu.js,.tsl.js}"
+      ]
     },
     "linux": {
       "target": [

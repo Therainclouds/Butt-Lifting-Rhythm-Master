@@ -144,6 +144,7 @@ function stopRhythm() {
 
 async function init() {
   const s = await api.getState();
+  if (!s.audioAvailable) el('invite-source').querySelector('[value="bgm-sync"]').disabled = true;
   renderConfig(s.config);
   renderActivity(s.activity);
   state.bgmStatus = s.bgm;
@@ -229,5 +230,6 @@ el('btn-rhythm-pause').addEventListener('click', () => {
   if (!engine) return;
   if (engine.paused) { engine.resume(); el('btn-rhythm-pause').textContent = '暂停'; }
   else { engine.pause(); el('btn-rhythm-pause').textContent = '继续'; }
+  api.invoke('rhythm:paused', engine.paused);
 });
 init();

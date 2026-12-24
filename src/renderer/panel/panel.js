@@ -62,7 +62,9 @@ for (const button of document.querySelectorAll('[data-guide]')) {
 }
 
 const state = await api.getState();
-document.querySelector('option[value="bgm-sync"]').textContent = '跟随' + api.musicSource;
+const follow = document.querySelector('option[value="bgm-sync"]');
+follow.disabled = !state.audioAvailable;
+follow.textContent = state.audioAvailable ? '跟随' + api.musicSource : '需 macOS 14.2 或以上';
 renderConfig(state.config);
 renderActivity(state.activity);
 setTraining(state.rhythmActive);

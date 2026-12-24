@@ -1,18 +1,23 @@
 import { pickPattern } from '../renderer/shared/patterns.js';
-import { app, BrowserWindow, Notification, globalShortcut, ipcMain, powerMonitor, screen } from 'electron';
-import { existsSync } from 'node:fs';
+import { app, BrowserWindow, globalShortcut, ipcMain, powerMonitor, screen, shell } from 'electron';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { ConfigStore } from './config.js';
-import { PomodoroTimer, PHASES } from './timer.js';
-import { ReminderPolicy } from './reminders.js';
+import { ActivityClock } from './activity.js';
 import { Worker } from 'node:worker_threads';
-import { createTray, formatMMSS } from './tray.js';
+import { createTray } from './tray.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const ASSETS = join(ROOT, 'assets');
 const PAGES = join(ROOT, 'src', 'renderer');
 const PRELOAD = join(ROOT, 'src', 'preload', 'preload.cjs');
+
+const isSmoke = process.argv.includes('--smoke');
+if (isSmoke && !process.argv.some(arg => arg.startsWith('--user-data-dir='))) {
+  app.setPath('userData', mkdtempSync(join(tmpdir(), 'pidun-smoke-')));
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -21,22 +26,24 @@ if (!app.requestSingleInstanceLock()) {
 // 允许无用户手势时播放提示音与节拍音
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
-let config, timer, policy, trayController;
+let config, clock, activity, poll, inviteTimeout, trayController;
+const away = new Map();
 let petWindow = null, panelWindow = null;
 let rhythmActive = false;
 let pattern, startedAt;
 let bgmWorker = null, bgmStatus = null;
 let petMode = 'compact';
 let dragState = null;
-let pausedBySuspend = false;
+let firstRun = false;
+let previewUntil = 0;
+let rhythmConfig;
 const PET_SIZES = {
-  compact: { width: 160, height: 174 },
   invite: { width: 286, height: 174 },
-  rhythm: { width: 300, height: 540 }
+  rhythm: { width: 300, height: 540 },
+  mini: { width: 240, height: 230 }
 };
 
 const isDev = process.argv.includes('--dev');
-const isSmoke = process.argv.includes('--smoke');
 if (isSmoke) {
   app.on('web-contents-created', (_e, contents) => {
     contents.on('did-fail-load', (_ev, code, desc, url) => console.error('[smoke] did-fail-load', code, desc, url));
@@ -46,45 +53,102 @@ if (isSmoke) {
 
 app.whenReady().then(() => {
   const configPath = join(app.getPath('userData'), 'config.json');
-  const firstRun = !existsSync(configPath);
+  firstRun = !existsSync(configPath);
   config = new ConfigStore(configPath);
-  timer = new PomodoroTimer(config.get());
-  policy = new ReminderPolicy(config.get());
+  if (firstRun) config.save();
+  clock = new ActivityClock();
 
   app.setAppUserModelId('com.buttlifting.rhythmmaster');
   app.setLoginItemSettings({ openAtLogin: config.get().reminder.openAtLogin });
 
   createPetWindow();
-  createPanelWindow(firstRun);
-  syncBgmMode();
+  createPanelWindow();
   trayController = createTray({
     iconPath: join(ASSETS, 'icon.png'),
-    getState: () => ({ timer: timer.snapshot(), config: config.get(), rhythmActive }),
+    getState: () => ({ config: config.get(), rhythmActive }),
     onAction: handleAction
   });
-  trayController.refresh();
   registerShortcuts();
-  wireCoreEvents();
   registerIpc();
+  config.on('change', (cfg) => {
+    if (cfg.reminder.dnd) closeInvite();
+    if (petMode === 'compact' && petWindow?.getSize()[0] !== compactSize().width) setPetMode('compact');
+    syncPetVisibility();
+    broadcast('config:update', cfg);
+  });
 
-  powerMonitor.on('suspend', () => {
-    if (timer.running) { timer.pause(); pausedBySuspend = true; }
+  for (const [leave, returnEvent] of [['lock-screen', 'unlock-screen'], ['suspend', 'resume']]) {
+    powerMonitor.on(leave, () => {
+      if (!away.has(leave)) away.set(leave, Date.now());
+      updateActivity();
+    });
+    powerMonitor.on(returnEvent, () => {
+      away.delete(leave);
+      updateActivity();
+    });
+  }
+  updateActivity();
+  trayController.refresh();
+  poll = setInterval(updateActivity, 1000);
+  app.on('second-instance', (_event, argv) => {
+    if (argv.includes('--preview-reminder')) previewReminder();
+    else openPanel();
   });
-  powerMonitor.on('resume', () => {
-    // 休眠期间冻结计时，唤醒后按剩余时间无缝续跑；若未收到 suspend 事件，由 tick 的 sleepCatchUp 收敛
-    if (pausedBySuspend) { pausedBySuspend = false; timer.start(); }
-    else if (timer.running) timer.tick();
-  });
-  app.on('second-instance', () => openPanel());
+  if (process.argv.includes('--preview-reminder')) {
+    petWindow.webContents.once('did-finish-load', () => setTimeout(previewReminder, 1500));
+  }
 
   if (isSmoke) {
     setTimeout(async () => {
       try {
         const petClass = await petWindow.webContents.executeJavaScript('document.body.className');
-        const panelTime = await panelWindow.webContents.executeJavaScript('document.getElementById("time-display").textContent');
+        const panelTime = await panelWindow.webContents.executeJavaScript('document.getElementById("activity-status").textContent');
         const modelReady = await petWindow.webContents.executeJavaScript('!!document.querySelector("#cat-host canvas")');
-        const ok = modelReady && petClass.includes('mode-compact') && panelTime === '25:00';
-        console.log(ok ? 'SMOKE_OK' : 'SMOKE_FAIL', JSON.stringify({ petClass, panelTime, modelReady }));
+        const onPet = code => petWindow.webContents.executeJavaScript(code);
+        const waitForPet = async code => {
+          for (let attempt = 0; attempt < 30; attempt++) {
+            if (await onPet(code)) return true;
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          return false;
+        };
+
+        config.patch({ reminder: { sound: true }, rhythm: { audioMode: 'bgm-sync' } });
+        clock.reset(Date.now() - 60 * 60_000);
+        updateActivity();
+        const invite = await waitForPet('document.body.classList.contains("mode-invite")');
+        const waitForAudio = async () => {
+          for (let attempt = 0; attempt < 35; attempt++) {
+            if (petWindow.webContents.isCurrentlyAudible()) return true;
+            await new Promise(resolve => setTimeout(resolve, 40));
+          }
+          return false;
+        };
+        const reminderAudible = await waitForAudio();
+        await onPet('document.getElementById("btn-invite-active").click()');
+        const markedActive = await waitForPet('document.body.classList.contains("mode-compact")');
+        await new Promise(resolve => setTimeout(resolve, 800));
+        config.patch({ reminder: { sound: false } });
+        clock.reset(Date.now() - 60 * 60_000);
+        updateActivity();
+        await waitForPet('document.body.classList.contains("mode-invite")');
+        config.patch({ reminder: { sound: true } });
+        await onPet('document.getElementById("invite-cat").dispatchEvent(new MouseEvent("dblclick"))');
+        const training = await waitForPet('document.body.classList.contains("mode-rhythm")');
+        const fallbackAudible = await waitForAudio();
+        await onPet('document.getElementById("btn-rhythm-mini").click()');
+        const mini = await waitForPet(`document.body.classList.contains('mode-mini')
+          && document.querySelector('#rhythm-pet').getBoundingClientRect().height === 65
+          && document.querySelector('#btn-rhythm-stop').getBoundingClientRect().bottom <= innerHeight`);
+        await onPet('window.api.invoke("rhythm:complete")');
+        const completed = await waitForPet('document.querySelector("#toast").textContent.includes("今日训练 1 次")');
+        const today = config.get().activity[new Date().toLocaleDateString('sv-SE')];
+        const ok = modelReady && petClass.includes('mode-compact') && panelTime === '60 分钟后提醒'
+          && invite && markedActive && training && mini && completed && reminderAudible && fallbackAudible
+          && today.active === 1 && today.training === 1 && today.seconds === 60;
+        console.log(ok ? 'SMOKE_OK' : 'SMOKE_FAIL', JSON.stringify({
+          petClass, panelTime, modelReady, invite, markedActive, training, mini, completed, reminderAudible, fallbackAudible, today
+        }));
         app.isQuitting = true;
         app.exit(ok ? 0 : 1);
       } catch (err) {
@@ -98,14 +162,19 @@ app.whenReady().then(() => {
 app.on('window-all-closed', (e) => e.preventDefault());
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
-  timer.dispose();
-  policy.dispose();
+  clearInterval(poll);
+  clearTimeout(inviteTimeout);
   bgmWorker?.postMessage('stop');
 });
 
+function compactSize() {
+  const scale = Math.max(100, config.get().pet.scale) / 100;
+  return { width: Math.round(160 * scale), height: Math.round(174 * scale) };
+}
+
 function createPetWindow() {
   const cfg = config.get();
-  const size = PET_SIZES.compact;
+  const size = compactSize();
   const display = screen.getPrimaryDisplay().workArea;
   const x = cfg.pet.x ?? (display.x + display.width - size.width - 20);
   const y = cfg.pet.y ?? (display.y + display.height - size.height - 20);
@@ -113,8 +182,7 @@ function createPetWindow() {
   petWindow = new BrowserWindow({
     x, y,
     width: size.width, height: size.height,
-    minWidth: size.width, minHeight: size.height,
-    frame: false, transparent: true, resizable: false,
+    frame: false, transparent: true, resizable: false, show: false,
     hasShadow: false, skipTaskbar: true, alwaysOnTop: true,
     backgroundColor: '#00000000',
     webPreferences: {
@@ -123,12 +191,12 @@ function createPetWindow() {
   });
   petWindow.setAlwaysOnTop(true, 'floating');
   petWindow.loadFile(join(PAGES, 'pet', 'pet.html'));
-  petWindow.setIgnoreMouseEvents(cfg.reminder.clickThrough, { forward: true });
+  petWindow.once('ready-to-show', syncPetVisibility);
   petWindow.on('closed', () => { petWindow = null; });
   if (isDev) petWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
-function createPanelWindow(show) {
+function createPanelWindow() {
   panelWindow = new BrowserWindow({
     width: 400, height: 590, useContentSize: true, minWidth: 358, minHeight: 530,
     title: '提臀大师', icon: join(ASSETS, 'icon.png'),
@@ -139,7 +207,6 @@ function createPanelWindow(show) {
     }
   });
   panelWindow.loadFile(join(PAGES, 'panel', 'panel.html'));
-  panelWindow.once('ready-to-show', () => { if (show) panelWindow.show(); });
   panelWindow.on('close', (e) => {
     if (!app.isQuitting) { e.preventDefault(); panelWindow.hide(); }
   });
@@ -148,7 +215,7 @@ function createPanelWindow(show) {
 }
 
 function syncBgmMode() {
-  const want = rhythmActive && config.get().rhythm.audioMode === 'bgm-sync';
+  const want = !isSmoke && rhythmActive && rhythmConfig?.audioMode === 'bgm-sync';
   if (want && !bgmWorker) {
     const worker = new Worker(new URL('./audio-worker.js', import.meta.url));
     bgmWorker = worker;
@@ -164,8 +231,8 @@ function syncBgmMode() {
       bgmStatus = { supported: false, playing: false };
       broadcast('bgm:status', bgmStatus);
     });
-  } else if (!want && bgmWorker) {
-    bgmWorker.postMessage('stop');
+  } else if (!want && (bgmWorker || bgmStatus)) {
+    bgmWorker?.postMessage('stop');
     bgmWorker = null;
     bgmStatus = null;
     broadcast('bgm:status', { supported: true, playing: false, bpm: config.get().rhythm.bpm, source: 'internal' });
@@ -178,20 +245,64 @@ function broadcast(channel, payload) {
   }
 }
 
-function sendState() {
-  const state = {
-    config: config.get(),
-    timer: timer.snapshot(),
-    rhythmActive,
-    petMode
-  };
-  broadcast('app:state', state);
-  trayController?.refresh();
+function syncPetVisibility() {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  const { pet } = config.get();
+  if (pet.visible || petMode !== 'compact') {
+    if (!petWindow.isVisible()) petWindow.showInactive();
+  } else {
+    petWindow.hide();
+  }
+}
+
+function closeInvite() {
+  clearTimeout(inviteTimeout);
+  if (petMode === 'invite') setPetMode('compact');
+}
+
+function showInvite() {
+  clearTimeout(inviteTimeout);
+  setPetMode('invite', { cue: true, playful: Math.random() < .35 });
+  inviteTimeout = setTimeout(closeInvite, 10_000);
+}
+
+function previewReminder() {
+  if (rhythmActive) return;
+  previewUntil = Date.now() + 5 * 60_000;
+  showInvite();
+  broadcast('activity:update', petActivity());
+}
+
+function petActivity() {
+  return previewUntil > Date.now()
+    ? { ...activity, due: true, away: false, muted: false, progress: 1, remainingMs: 0 }
+    : activity;
+}
+
+function updateActivity(now = Date.now()) {
+  const cfg = config.get();
+  activity = clock.update(now, {
+    ...cfg.reminder,
+    idleSeconds: isSmoke ? 0 : powerMonitor.getSystemIdleTime(),
+    awaySince: away.size ? Math.min(...away.values()) : null,
+    muted: cfg.reminder.dnd,
+    training: rhythmActive || previewUntil > now
+  });
+  if (previewUntil > now) {
+    broadcast('activity:update', petActivity());
+    return;
+  }
+  if (activity.away || !activity.due || activity.muted) closeInvite();
+  if (activity.cue) {
+    showInvite();
+    config.recordActivity('reminders');
+  }
+  broadcast('activity:update', activity);
 }
 
 function setPetMode(mode, payload = {}) {
   petMode = mode;
-  const size = PET_SIZES[mode] || PET_SIZES.compact;
+  const size = mode === 'compact' ? compactSize() : PET_SIZES[mode];
   if (petWindow && !petWindow.isDestroyed()) {
     const [x, y] = petWindow.getPosition();
     const [w, h] = petWindow.getSize();
@@ -202,87 +313,23 @@ function setPetMode(mode, payload = {}) {
     const nx = Math.max(area.x, right - size.width);
     const ny = Math.max(area.y, bottom - size.height);
     petWindow.setBounds({ x: nx, y: ny, width: size.width, height: size.height }, true);
-    // 扩展卡片需要可点击，临时解除鼠标穿透；回到紧凑态再恢复用户设定
-    petWindow.setIgnoreMouseEvents(mode === 'compact' && config.get().reminder.clickThrough, { forward: true });
     petWindow.webContents.send('pet:state', { mode, ...payload });
+    syncPetVisibility();
   }
-  broadcast('timer:state', { ...timer.snapshot(), petMode });
-}
-
-function showNotification(title, body) {
-  if (Notification.isSupported()) {
-    new Notification({ title, body, silent: true, icon: join(ASSETS, 'icon.png') }).show();
-  } else {
-    trayController?.tray.displayBalloon?.({ title, content: body });
-  }
-}
-
-function wireCoreEvents() {
-  const pushTick = (snapshot) => broadcast('timer:update', snapshot);
-  timer.on('tick', pushTick);
-  timer.on('state', (snapshot) => {
-    pushTick(snapshot);
-    trayController?.refresh();
-  });
-  timer.on('phaseChange', (evt) => {
-    if (evt.completed && evt.from === PHASES.WORK) config.addStats({ completedWorkSessions: 1 });
-    if (evt.afterSleep) {
-      policy.trigger('sleepCatchUp', evt);
-    } else if (evt.from === PHASES.WORK) {
-      policy.trigger('workEnd', evt);
-    } else if (!evt.manual) {
-      policy.trigger('breakEnd', evt);
-    }
-    broadcast('timer:phaseChange', evt);
-    sendState();
-  });
-  timer.on('nudge', (evt) => {
-    config.addStats({ nudges: 1 });
-    policy.trigger('nudge', evt);
-  });
-  timer.on('sleepCatchUp', () => {});
-
-  policy.on('cue', (cue) => {
-    broadcast('reminder:cue', cue);
-    const texts = {
-      nudge: ['久坐很久了，该提臀了', '不用起身：坐着夹紧臀部 10 秒，跟着节拍呼吸'],
-      workEnd: ['久坐很久了，该提臀了', '点一下，跟着做 1 分钟提臀 / 放松'],
-      breakEnd: ['休息结束', '坐回节奏，下一轮专注开始'],
-      sleepCatchUp: ['欢迎回来', '休眠期间计时已收敛，请确认是否继续']
-    };
-    const [title, body] = texts[cue.kind] || ['提臀提醒', '起来活动一下'];
-    if (cue.level === 'high' || cue.kind === 'nudge') showNotification(title, body);
-    if (cue.kind === 'workEnd' && config.get().reminder.autoStartRhythmOnWorkEnd) startRhythm('auto');
-    else if (cue.kind === 'workEnd' || cue.kind === 'nudge') setPetMode('invite', { cue });
-    else setPetMode('compact', { cue });
-  });
-  policy.on('escalate', (cue) => broadcast('reminder:escalate', cue));
-  policy.on('dismiss', () => {
-    broadcast('reminder:dismiss');
-    if (!rhythmActive && petMode === 'invite') setPetMode('compact');
-  });
-  config.on('change', (cfg) => {
-    timer.updateConfig(cfg);
-    policy.updateConfig(cfg);
-    app.setLoginItemSettings({ openAtLogin: cfg.reminder.openAtLogin });
-    if (petWindow && !petWindow.isDestroyed()) {
-      petWindow.setIgnoreMouseEvents(cfg.reminder.clickThrough, { forward: true });
-    }
-    broadcast('config:update', cfg);
-    syncBgmMode();
-    trayController?.refresh();
-  });
 }
 
 function startRhythm(reason = 'manual') {
   if (rhythmActive) return;
   rhythmActive = true;
+  previewUntil = 0;
+  clearTimeout(inviteTimeout);
+  const cfg = config.get();
+  rhythmConfig = { ...cfg.rhythm, sound: cfg.reminder.sound && cfg.rhythm.sound };
   syncBgmMode();
   pattern = pickPattern(pattern);
   startedAt = Date.now();
-  policy.acknowledge();
-  setPetMode('rhythm', { reason, config: config.get().rhythm });
-  broadcast('rhythm:start', { reason, config: config.get().rhythm, pattern, startedAt });
+  setPetMode('rhythm');
+  broadcast('rhythm:start', { reason, config: rhythmConfig, pattern, startedAt });
   trayController?.refresh();
 }
 
@@ -297,7 +344,6 @@ function stopRhythm() {
 
 function registerShortcuts() {
   globalShortcut.register('CommandOrControl+Alt+B', openPanel);
-  globalShortcut.register('CommandOrControl+Alt+P', () => handleAction('ui:toggleClickThrough'));
   globalShortcut.register('CommandOrControl+Alt+M', () => handleAction('reminder:toggleDnd'));
   globalShortcut.register('CommandOrControl+Alt+R', () => startRhythm('shortcut'));
 }
@@ -310,27 +356,39 @@ function openPanel() {
 
 function handleAction(action, payload) {
   switch (action) {
-    case 'timer:toggle': timer.toggle(); break;
-    case 'timer:start': timer.start(); break;
-    case 'timer:pause': timer.pause(); break;
-    case 'timer:skip': timer.skip(); break;
-    case 'timer:reset': timer.reset(); break;
-    case 'timer:switchPhase': timer.switchPhase(payload); break;
     case 'rhythm:start': startRhythm(payload?.reason || 'manual'); break;
     case 'rhythm:stop': stopRhythm(); break;
+    case 'rhythm:toggleMini':
+      if (rhythmActive) setPetMode(petMode === 'mini' ? 'rhythm' : 'mini');
+      break;
     case 'ui:openPanel': openPanel(); break;
-    case 'ui:toggleClickThrough':
-      config.patch({ reminder: { clickThrough: !config.get().reminder.clickThrough } });
-      broadcast('pet:toast', config.get().reminder.clickThrough ? '已开启鼠标穿透（Ctrl+Alt+P 恢复）' : '已恢复宠物交互');
+    case 'pet:activate':
+      if (previewUntil > Date.now() || (activity?.due && !activity.away && !activity.muted)) startRhythm('invite');
+      else openPanel();
       break;
     case 'reminder:toggleDnd':
       config.patch({ reminder: { dnd: !config.get().reminder.dnd } });
+      updateActivity();
+      trayController.refresh();
       break;
-    case 'reminder:dismiss': policy.acknowledge(); break;
-    case 'reminder:snooze': policy.snooze(payload?.kind || 'workEnd', payload?.minutes || 5); break;
-    case 'reminder:test': policy.trigger('nudge', { test: true }); break;
-    case 'config:toggleLogin':
-      config.patch({ reminder: { openAtLogin: !config.get().reminder.openAtLogin } });
+    case 'reminder:active':
+    case 'reminder:snooze':
+      if (previewUntil > Date.now()) {
+        previewUntil = 0;
+        closeInvite();
+        updateActivity();
+        break;
+      }
+      if (!activity?.due || rhythmActive) break;
+      if (action === 'reminder:snooze') {
+        clock.snooze(Date.now(), config.get().reminder.snoozeMinutes);
+        closeInvite();
+        break;
+      }
+      clock.reset(Date.now());
+      closeInvite();
+      config.recordActivity('active');
+      updateActivity();
       break;
     case 'app:quit':
       app.isQuitting = true;
@@ -342,17 +400,30 @@ function handleAction(action, payload) {
 function registerIpc() {
   ipcMain.handle('app:getState', () => ({
     config: config.get(),
-    timer: timer.snapshot(),
+    activity, firstRun, rhythmConfig,
     rhythmActive, pattern, startedAt,
     petMode,
-    bgm: bgmStatus || { supported: true, playing: false, bpm: config.get().rhythm.bpm, source: 'internal' },
-    trayTooltip: `提臀大师 · ${formatMMSS(timer.snapshot().remainingMs)}`
+    bgm: bgmStatus || { supported: true, playing: false, bpm: config.get().rhythm.bpm, source: 'internal' }
   }));
-  ipcMain.handle('config:patch', (_e, partial) => config.patch(partial));
+  ipcMain.handle('ui:guide', (_e, guide) => {
+    if (guide === 'china') return shell.openExternal('https://dg.cnsoc.org/article/04/J4-AsD_DR3OLQMnHG0-jZA.html');
+    if (guide === 'who') return shell.openExternal('https://www.who.int/publications/i/item/9789240015128');
+  });
+  ipcMain.handle('config:patch', (_e, partial) => {
+    const { intervalMinutes, openAtLogin } = config.get().reminder;
+    const cfg = config.patch(partial);
+    if (openAtLogin !== cfg.reminder.openAtLogin) app.setLoginItemSettings({ openAtLogin: cfg.reminder.openAtLogin });
+    trayController.refresh();
+    if (intervalMinutes !== cfg.reminder.intervalMinutes) {
+      clock.reset(Date.now());
+      closeInvite();
+    }
+    updateActivity();
+    return cfg;
+  });
   for (const action of [
-    'timer:toggle', 'timer:start', 'timer:pause', 'timer:skip', 'timer:reset', 'timer:switchPhase',
-    'rhythm:start', 'rhythm:stop', 'ui:openPanel', 'ui:toggleClickThrough', 'reminder:toggleDnd',
-    'reminder:dismiss', 'reminder:snooze', 'reminder:test', 'config:toggleLogin', 'app:quit'
+    'rhythm:start', 'rhythm:stop', 'rhythm:toggleMini', 'pet:activate', 'ui:openPanel',
+    'reminder:active', 'reminder:snooze', 'reminder:toggleDnd', 'app:quit'
   ]) {
     ipcMain.handle(action, (_e, payload) => {
       handleAction(action, payload);
@@ -361,15 +432,17 @@ function registerIpc() {
   }
   ipcMain.handle('rhythm:complete', () => {
     if (!rhythmActive) return false;
-    config.addStats({ rhythmSessions: 1, exerciseSeconds: 60 });
+    const cfg = config.recordActivity('training', rhythmConfig.durationSeconds);
+    clock.reset(Date.now());
     stopRhythm();
-    policy.acknowledge();
-    broadcast('pet:toast', '完成 1 分钟提臀节奏，臀部已充电！');
+    updateActivity();
+    const today = new Date().toLocaleDateString('sv-SE');
+    broadcast('pet:toast', '完成啦！今日训练 ' + cfg.activity[today].training + ' 次');
     return true;
   });
 
   ipcMain.on('pet:drag-start', () => {
-    if (!petWindow || petWindow.isDestroyed() || config.get().reminder.clickThrough) return;
+    if (!petWindow || petWindow.isDestroyed()) return;
     dragState = {
       cursor: screen.getCursorScreenPoint(),
       origin: petWindow.getPosition()
@@ -386,11 +459,11 @@ function registerIpc() {
   });
   ipcMain.on('pet:drag-end', () => {
     if (!dragState) return;
+    const { origin } = dragState;
     dragState = null;
     if (petWindow && !petWindow.isDestroyed()) {
       const [x, y] = petWindow.getPosition();
-      config.patch({ pet: { x, y } });
+      if (x !== origin[0] || y !== origin[1]) config.patch({ pet: { x, y } });
     }
   });
-  ipcMain.on('pet:openPanel', () => openPanel());
 }

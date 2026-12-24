@@ -8,8 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sanitizeConfig, ConfigStore } from '../src/main/config.js';
 import { DEFAULT_CONFIG } from '../src/main/defaults.js';
-import { PomodoroTimer, PHASES } from '../src/main/timer.js';
-import { ReminderPolicy, inQuietHours } from '../src/main/reminders.js';
+import { ActivityClock } from '../src/main/activity.js';
 import { buildChart, segmentAt, RhythmEngine } from '../src/renderer/shared/rhythm.js';
 import { buildTrackData } from '../src/renderer/shared/tracks.js';
 
@@ -26,86 +25,48 @@ test('配置裁剪与默认值', () => {
   assert.equal(cfg.rhythm.durationSeconds, 60);
 });
 
-test('配置持久化与统计按天重置', () => {
+test('到点提醒，卡片收起后只自动再提醒一次，稍后可再次安排', () => {
+  const clock = new ActivityClock(0);
+  const options = { intervalMinutes: 60, snoozeMinutes: 5, idleSeconds: 0, awaySince: null };
+  const due = 60 * 60_000;
+  assert.equal(clock.update(due - 1, options).cue, false);
+  assert.equal(clock.update(due, { ...options, muted: true }).cue, false);
+  assert.equal(clock.update(due, options).cue, true);
+  assert.equal(clock.update(due + 309_999, options).cue, false);
+  assert.equal(clock.update(due + 310_000, options).cue, true);
+  assert.equal(clock.update(due + 620_000, options).cue, false);
+  clock.snooze(due + 620_000, 5);
+  assert.equal(clock.update(due + 919_999, options).cue, false);
+  assert.equal(clock.update(due + 920_000, options).cue, true);
+  clock.reset(due + 920_000);
+  assert.equal(clock.update(due + 920_000, options).remainingMs, due);
+});
+
+test('短锁屏保留进度，五分钟空闲后回到完整间隔', () => {
+  const clock = new ActivityClock(0);
+  const options = { intervalMinutes: 60, snoozeMinutes: 5, idleSeconds: 0, awaySince: null };
+  assert.equal(clock.update(60_000, { ...options, awaySince: 60_000 }).away, true);
+  assert.equal(clock.update(120_000, options).remainingMs, 59 * 60_000);
+  assert.equal(clock.update(420_000, { ...options, idleSeconds: 300 }).away, true);
+  assert.equal(clock.update(421_000, options).remainingMs, 60 * 60_000);
+  assert.equal(clock.update(421_000 + 60 * 60_000, { ...options, training: true }).cue, false);
+});
+
+test('活动记录本地持久化，旧番茄钟统计独立保留', () => {
   const dir = mkdtempSync(join(tmpdir(), 'blrm-'));
   try {
-    const store = new ConfigStore(join(dir, 'config.json'));
-    store.patch({ timer: { workMinutes: 30 } });
-    assert.equal(new ConfigStore(join(dir, 'config.json')).get().timer.workMinutes, 30);
-    store.addStats({ nudges: 3 });
-    assert.equal(store.get().stats.nudges, 3);
-    store.patch({ stats: { date: '2000-01-01', nudges: 9 } });
-    store.addStats({ nudges: 1 });
-    assert.equal(store.get().stats.nudges, 1);
+    const path = join(dir, 'config.json');
+    const store = new ConfigStore(path);
+    store.patch({ stats: { date: '2025-01-01', completedWorkSessions: 8 } });
+    store.recordActivity('reminders');
+    store.recordActivity('active');
+    store.recordActivity('training', 60);
+    const cfg = new ConfigStore(path).get();
+    const today = new Date().toLocaleDateString('sv-SE');
+    assert.deepEqual(cfg.activity[today], { reminders: 1, active: 1, training: 1, seconds: 60 });
+    assert.equal(cfg.stats.completedWorkSessions, 8);
+    assert.equal(cfg.reminder.intervalMinutes, 60);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('番茄钟无漂移计时 + 微提醒 + 长休息周期', () => {
-  let now = 1_000_000;
-  const cfg = sanitizeConfig({ timer: { workMinutes: 2, shortBreakMinutes: 1, longBreakEvery: 2 }, reminder: { nudgeEveryMinutes: 1 } });
-  const timer = new PomodoroTimer(cfg, { now: () => now });
-  const nudges = [];
-  const phases = [];
-  timer.on('nudge', (e) => nudges.push(e));
-  timer.on('phaseChange', (e) => phases.push(e));
-  timer.start();
-  now += 59_999; timer.tick();
-  assert.equal(nudges.length, 0);
-  now += 1; timer.tick();
-  assert.equal(nudges.length, 1);
-  // 粗粒度跳跃仍能精确落在阶段终点
-  now += 60_001; timer.tick();
-  assert.equal(phases.length, 1);
-  assert.equal(phases[0].from, PHASES.WORK);
-  assert.equal(phases[0].to, PHASES.SHORT_BREAK);
-  assert.equal(timer.snapshot().completedWorkSessions, 1);
-  assert.equal(timer.snapshot().remainingMs, 60_000);
-
-  timer.skip(); // 短休 → 工作（手动切换后保持暂停，由用户决定是否开始）
-  assert.equal(timer.snapshot().phase, PHASES.WORK);
-  assert.equal(timer.snapshot().running, false);
-  timer.start();
-  now += 120_000; timer.tick();
-  assert.equal(timer.snapshot().phase, PHASES.LONG_BREAK);
-  assert.equal(timer.snapshot().completedWorkSessions, 2);
-  assert.equal(phases.length, 3);
-  timer.dispose();
-});
-
-test('暂停不消耗微提醒节奏且休眠只收敛一个阶段', () => {
-  let now = 500_000;
-  const cfg = sanitizeConfig({ timer: { workMinutes: 2 }, reminder: { nudgeEveryMinutes: 1 } });
-  const timer = new PomodoroTimer(cfg, { now: () => now });
-  const sleeps = [];
-  timer.on('sleepCatchUp', (e) => sleeps.push(e));
-  timer.start();
-  now += 30_000; timer.pause();
-  assert.equal(timer.snapshot().remainingMs, 90_000);
-  now += 10 * 60_000; timer.start();
-  assert.equal(timer.snapshot().remainingMs, 90_000);
-  now += 30 * 60_000; timer.tick(); // 模拟未收到 suspend 的事件
-  assert.equal(sleeps.length, 1);
-  assert.equal(timer.snapshot().running, false);
-  assert.equal(timer.snapshot().phase, PHASES.SHORT_BREAK);
-  timer.dispose();
-});
-
-test('提醒抑制：免打扰 / 静音时段 / 稍后提醒', () => {
-  let now = new Date('2026-12-23T23:30:00').getTime();
-  const cfg = sanitizeConfig({ reminder: { quietHoursEnabled: true, quietStart: '22:00', quietEnd: '08:00' } });
-  const policy = new ReminderPolicy(cfg, { now: () => now });
-  assert.equal(inQuietHours(new Date(now), '22:00', '08:00'), true);
-  assert.equal(inQuietHours(new Date('2026-12-23T12:00:00'), '22:00', '08:00'), false);
-  assert.equal(policy.trigger('nudge'), false);
-  policy.updateConfig(sanitizeConfig({ reminder: { quietHoursEnabled: false } }));
-  assert.equal(policy.trigger('workEnd'), true);
-  policy.dispose();
-  const p2 = new ReminderPolicy(sanitizeConfig({}), { now: () => now });
-  p2.snooze('workEnd', 5);
-  assert.equal(p2.trigger('workEnd'), false);
-  now += 5 * 60_000 + 1;
-  assert.equal(p2.trigger('workEnd'), true);
-  p2.dispose();
 });
 
 test('108 BPM 单轨谱面：夹住/放松严格交替、整拍卡点、约 52 次', () => {
@@ -292,8 +253,7 @@ test('实时鼓点区分单倍和倍速，静音不锁定', () => {
 
 test('全部 JS 源文件语法检查', () => {
   const files = [
-    'src/main/index.js', 'src/main/config.js', 'src/main/timer.js',
-    'src/main/reminders.js', 'src/main/tray.js', 'src/main/defaults.js', 'src/main/audio-sync.js', 'src/main/audio-worker.js', 'src/main/netease.js',
+    'src/main/index.js', 'src/main/config.js', 'src/main/activity.js', 'src/main/tray.js', 'src/main/defaults.js', 'src/main/audio-sync.js', 'src/main/audio-worker.js', 'src/main/netease.js',
     'src/preload/preload.cjs', 'src/renderer/shared/audio.js',
     'src/renderer/shared/rhythm.js', 'src/renderer/shared/tracks.js', 'src/renderer/shared/board.js',
     'src/renderer/pet/pet.js',

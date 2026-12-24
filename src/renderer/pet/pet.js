@@ -1,14 +1,14 @@
 import { RhythmEngine } from '../shared/rhythm.js';
 import { patterns } from '../shared/patterns.js';
 import { RhythmBoard } from '../shared/board.js';
-import { playChime, speak } from '../shared/audio.js';
+import { playChime } from '../shared/audio.js';
 
 const api = window.api;
 const el = (id) => document.getElementById(id);
-const state = { config: null, timer: null, petMode: 'compact', rhythmActive: false, rhythmPhase: 'lift', cue: null, bgmStatus: null };
+const state = { config: null, activity: null, petMode: 'compact', rhythmActive: false, rhythmPhase: 'lift', bgmStatus: null };
 let pidun;
 let engine = null, board = null;
-let cueTimer = null, toastTimer = null;
+let bubbleTimer, toastTimer;
 let dragging = false, moved = 0;
 
 function formatMMSS(ms) {
@@ -22,13 +22,15 @@ function setCatState(name) {
 
 function applyMode(mode) {
   state.petMode = mode;
-  document.body.classList.remove('mode-compact', 'mode-invite', 'mode-rhythm');
+  document.body.classList.remove('mode-compact', 'mode-invite', 'mode-rhythm', 'mode-mini');
   document.body.classList.add('mode-' + (mode || 'compact'));
   el('pet-wrap').classList.toggle('hidden', mode !== 'compact');
   el('invite-card').classList.toggle('hidden', mode !== 'invite');
-  el('rhythm-card').classList.toggle('hidden', mode !== 'rhythm');
+  el('rhythm-card').classList.toggle('hidden', mode !== 'rhythm' && mode !== 'mini');
   el('ctx-menu').classList.add('hidden');
-  pidun?.mount(mode);
+  pidun?.mount(mode === 'mini' ? 'rhythm' : mode);
+  el('btn-rhythm-mini').textContent = mode === 'mini' ? '展开' : '迷你';
+  el('btn-rhythm-mini').setAttribute('aria-pressed', String(mode === 'mini'));
   updatePetState();
 }
 
@@ -38,18 +40,26 @@ function updatePetState() {
   if (state.rhythmActive) {
     body.classList.add(state.rhythmPhase === 'lift' ? 'state-lift' : 'state-relax');
     setCatState(state.rhythmPhase === 'lift' ? 'happy' : 'listen');
-  } else if (state.cue) {
-    body.classList.add('state-invite');
-    if (state.cue.escalated) body.classList.add('escalated');
-    setCatState('waiting');
-  } else if (state.timer?.running) {
-    body.classList.add(state.timer.phase === 'work' ? 'state-work' : 'state-break');
-    setCatState(state.timer.phase === 'work' ? 'work' : 'idle');
   } else {
-    body.classList.add('state-idle');
-    setCatState('idle');
+    setCatState(state.petMode === 'invite' ? 'waiting' : 'idle');
   }
-  if (state.timer) el('timer-badge').textContent = formatMMSS(state.timer.remainingMs);
+}
+
+function renderActivity(activity) {
+  state.activity = activity;
+  const badge = el('activity-badge');
+  const visible = !activity.away && !activity.muted;
+  el('activity-footer').classList.toggle('hidden', !visible);
+  el('activity-track').setAttribute('aria-valuenow', String(Math.round(activity.progress * 100)));
+  el('activity-fill').style.transform = 'scaleX(' + activity.progress + ')';
+  badge.textContent = activity.due ? '待活动' : formatMMSS(activity.remainingMs);
+  badge.classList.toggle('hidden', activity.remainingMs > 5 * 60_000);
+}
+
+function renderConfig(cfg) {
+  state.config = cfg;
+  el('invite-source').value = cfg.rhythm.audioMode;
+  el('cat-host').style.transform = 'translateY(-8px) scale(' + cfg.pet.scale / 100 + ')';
 }
 
 function showBubble(text) {
@@ -67,38 +77,15 @@ function showToast(text) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
 }
 
-function handleCue(cue) {
-  state.cue = cue;
-  const cfg = state.config?.reminder || {};
-  if (cfg.sound) playChime(cue.kind === 'workEnd' ? 'workEnd' : cue.kind === 'breakEnd' ? 'breakEnd' : 'nudge', cfg.volume);
-  if (cfg.voice && (cue.kind === 'nudge' || cue.kind === 'workEnd')) {
-    speak('久坐很久了，该提臀了', true);
-  }
-  if (cue.kind === 'nudge' || cue.kind === 'workEnd') {
-    el('invite-title').textContent = '久坐很久了，该提臀了';
-    el('btn-invite-dismiss').textContent = '稍后';
-    showBubble(null);
-    updatePetState();
-  } else {
-    showBubble(cue.kind === 'breakEnd' ? '坐回节奏啦' : '欢迎回来');
-    updatePetState();
-    clearTimeout(cueTimer);
-    cueTimer = setTimeout(() => { state.cue = null; showBubble(null); updatePetState(); }, 8000);
-  }
-}
-
-function handleEscalate(cue) {
-  state.cue = { ...cue, escalated: true };
-  if (state.config?.reminder.sound) playChime('escalate', state.config.reminder.volume);
-  pidun?.poke();
-  window.PuddingCat?.all().forEach((cat) => cat.poke('waiting'));
-  updatePetState();
+function showInvite(playful) {
+  const { sound, volume } = state.config.reminder;
+  if (sound) playChime('nudge', volume);
+  el('invite-hint').textContent = playful ? '该提臀啦，双击我带你练' : '双击屁墩开始提臀';
 }
 
 function startRhythm(payload) {
   if (engine) engine.stop();
   state.rhythmActive = true;
-  state.cue = null;
   showBubble(null);
   applyMode('rhythm');
   const cfg = payload?.config || state.config?.rhythm || { bpm: 108, durationSeconds: 60, audioMode: 'internal', sound: true, volume: 0.7 };
@@ -157,11 +144,11 @@ function stopRhythm() {
 
 async function init() {
   const s = await api.getState();
-  state.config = s.config;
-  state.timer = s.timer;
+  renderConfig(s.config);
+  renderActivity(s.activity);
   state.bgmStatus = s.bgm;
   import('./pidun.js').then(m => m.loadPidun()).then(pet => {
-    pet.mount(state.petMode);
+    pet.mount(state.petMode === 'mini' ? 'rhythm' : state.petMode);
     pidun = pet;
   }).catch(error => {
     console.error('屁墩加载失败，使用备用桌宠', error);
@@ -169,18 +156,19 @@ async function init() {
     window.PuddingCat.create(el('invite-cat'));
   });
   applyMode(s.petMode);
-  if (s.rhythmActive) startRhythm({ config: s.config.rhythm, startedAt: s.startedAt, pattern: s.pattern });
+  if (s.rhythmActive) startRhythm({ config: s.rhythmConfig, startedAt: s.startedAt, pattern: s.pattern });
+  else if (s.firstRun && s.petMode === 'compact') {
+    showBubble('我会自动提醒你活动');
+    bubbleTimer = setTimeout(() => showBubble(null), 4000);
+  }
 
-  api.on('app:state', (next) => { state.config = next.config; state.timer = next.timer; applyMode(next.petMode); });
-  api.on('config:update', (cfg) => { state.config = cfg; });
-  api.on('timer:update', (snapshot) => { state.timer = snapshot; updatePetState(); });
-  api.on('timer:state', (snapshot) => { state.timer = snapshot; updatePetState(); });
-  api.on('reminder:cue', handleCue);
-  api.on('reminder:escalate', handleEscalate);
-  api.on('reminder:dismiss', () => { state.cue = null; clearTimeout(cueTimer); showBubble(null); updatePetState(); });
-  api.on('reminder:suppressed', () => {});
-  api.on('pet:state', (payload) => { if (payload.cue) handleCue(payload.cue); if (!state.rhythmActive) applyMode(payload.mode); });
-  api.on('pet:toast', showToast);
+  api.on('config:update', renderConfig);
+  api.on('activity:update', renderActivity);
+  api.on('pet:state', payload => {
+    applyMode(payload.mode);
+    if (payload.cue) showInvite(payload.playful);
+  });
+  api.on('pet:toast', text => { pidun?.poke(); showToast(text); });
   api.on('rhythm:start', (payload) => startRhythm(payload));
   api.on('rhythm:stop', stopRhythm);
   api.on('bgm:status', (status) => {
@@ -204,24 +192,38 @@ window.addEventListener('pointerup', () => {
   if (moved <= 4) {
     pidun?.poke();
     window.PuddingCat?.all().forEach((cat) => cat.poke('idle'));
-    showBubble('双击我打开面板');
-    setTimeout(() => { if (!state.cue) showBubble(null); }, 1800);
+    showBubble(state.activity?.due && !state.activity.away && !state.activity.muted
+      ? '双击我开始提臀' : '双击我打开设置');
+    clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(() => showBubble(null), 1800);
   }
 });
-petWrap.addEventListener('dblclick', () => api.send('pet:openPanel'));
+petWrap.addEventListener('dblclick', () => api.invoke('pet:activate'));
 petWrap.addEventListener('contextmenu', (e) => { e.preventDefault(); el('ctx-menu').classList.toggle('hidden'); });
 el('ctx-menu').addEventListener('click', (e) => {
   const act = e.target.dataset.act;
   if (!act) return;
   el('ctx-menu').classList.add('hidden');
-  if (act === 'pet:openPanel') api.send('pet:openPanel'); else api.invoke(act);
+  api.invoke(act);
 });
 window.addEventListener('click', (e) => {
   if (!e.target.closest('#ctx-menu') && !e.target.closest('#pet-wrap')) el('ctx-menu').classList.add('hidden');
 });
 
-el('btn-invite-start').addEventListener('click', () => api.invoke('rhythm:start', { reason: 'invite' }));
-el('btn-invite-dismiss').addEventListener('click', () => api.invoke('reminder:snooze', { kind: state.cue?.kind || 'workEnd', minutes: 5 }));
+el('invite-cat').addEventListener('dblclick', () => api.invoke('pet:activate'));
+el('invite-cat').addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    api.invoke('pet:activate');
+  }
+});
+el('invite-source').querySelector('option[value="bgm-sync"]').textContent = '跟随' + api.musicSource;
+el('invite-source').addEventListener('change', event => {
+  api.invoke('config:patch', { rhythm: { audioMode: event.target.value } });
+});
+el('btn-invite-active').addEventListener('click', () => api.invoke('reminder:active'));
+el('btn-invite-dismiss').addEventListener('click', () => api.invoke('reminder:snooze'));
+el('btn-rhythm-mini').addEventListener('click', () => api.invoke('rhythm:toggleMini'));
 el('btn-rhythm-stop').addEventListener('click', () => api.invoke('rhythm:stop'));
 el('btn-rhythm-pause').addEventListener('click', () => {
   if (!engine) return;

@@ -1,9 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = [
-  'config:update', 'timer:update', 'timer:state', 'timer:phaseChange',
-  'reminder:cue', 'reminder:escalate', 'reminder:dismiss', 'reminder:suppressed',
-  'rhythm:start', 'rhythm:stop', 'pet:state', 'pet:toast', 'app:state', 'bgm:status'
+  'config:update', 'activity:update',
+  'rhythm:start', 'rhythm:stop', 'pet:state', 'pet:toast', 'bgm:status'
 ];
 
 contextBridge.exposeInMainWorld('api', {

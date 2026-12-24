@@ -12,19 +12,35 @@ html, body {
 
 /* ---------- 紧凑态：屁墩 ---------- */
 #pet-wrap {
-  position: relative; width: 160px; height: 174px; display: flex; flex-direction: column;
+  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column;
   align-items: center; justify-content: center; cursor: grab;
 }
 #pet-wrap:active { cursor: grabbing; }
 .cat-host { width: 160px; height: 160px; }
 .cat-host .cat { width: 100%; height: 100%; display: block; filter: drop-shadow(0 6px 12px rgba(0,0,0,.45)); }
-.timer-badge {
-  position: absolute; bottom: 3px; right: 6px; background: var(--bg);
-  border: 1px solid rgba(242,193,78,.45); color: var(--gold);
-  font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums;
-  padding: 2px 7px; border-radius: 999px; opacity: 0; transition: opacity .25s;
+.activity-footer {
+  position: absolute; inset: auto 0 6px; display: flex; align-items: center;
+  justify-content: center; gap: 6px; height: 12px; pointer-events: none;
 }
-.state-work .timer-badge { opacity: 1; }
+.activity-track { width: 48px; height: 3px; border-radius: 999px; overflow: hidden; background: #6545374d; }
+.activity-fill {
+  width: 100%; height: 100%; border-radius: inherit; transform: scaleX(0); transform-origin: left;
+  background: #ef955e; transition: transform .25s linear;
+}
+.activity-badge { font: 700 10px "Microsoft YaHei UI", sans-serif; color: #87411f; background: #fff4e9; border-radius: 5px; padding: 0 4px; font-variant-numeric: tabular-nums; }
+.invite-body select { width: 100%; padding: 4px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--bg); font: inherit; font-size: 11px; }
+.invite-cat { cursor: pointer; }
+.mode-mini #rhythm-board { display: none; }
+.mode-mini .figure-row,
+.mode-mini .figure-row:has(#rhythm-pet canvas) { height: 65px; }
+.mode-mini #rhythm-pet { width: 65px; height: 65px; }
+.mode-mini #sit-figure { height: 65px; }
+.mode-mini .rhythm-action { font-size: 20px; }
+.mode-mini .rhythm-head { gap: 4px; }
+.mode-mini .rhythm-bpm { font-size: 10px; }
+.mode-mini .rhythm-foot .btn { padding-inline: 6px; }
+.mode-mini .rhythm-count { display: none; }
+.mode-mini .foot-row { justify-content: flex-end; }
 .bubble {
   position: absolute; top: 1px; left: 50%; transform: translateX(-50%); white-space: nowrap;
   background: var(--bg); border: 1px solid rgba(242,193,78,.6); border-radius: 10px;

@@ -1,7 +1,7 @@
 {
   "name": "butt-lifting-rhythm-master",
   "version": "1.0.0",
-  "description": "桌面宠物 + 番茄钟 + 1 分钟提臀卡点节奏引导的桌面端提臀提醒器",
+  "description": "3D 桌宠、自动活动提醒和 1 分钟提臀节奏训练",
   "main": "src/main/index.js",
   "type": "module",
   "scripts": {

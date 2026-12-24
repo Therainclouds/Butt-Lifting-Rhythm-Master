@@ -120,9 +120,9 @@ export class RhythmEngine {
     if (this.running) return;
     this.running = true;
     this.paused = false;
-    if (!this.ctx && this.presenter && this.config.sound && this.config.audioMode !== 'bgm-sync') {
+    if (!this.ctx && this.presenter && this.config.sound) {
       this.ctx = getAudioContext();
-      if (this.ctx) {
+      if (this.ctx && this.config.audioMode !== 'bgm-sync') {
         this.audioStart = this.ctx.currentTime + 0.06;
         this.nextBeat = 0;
         this.scheduler = setInterval(() => this.schedule(), 25);
@@ -141,6 +141,14 @@ export class RhythmEngine {
       const newBeat = beatIndex !== this.lastBeatIndex;
       this.lastBeatIndex = beatIndex;
       const seg = segmentAt(this.chart.segments, elapsed);
+      // The follow mode keeps its visual clock when it falls back to the built-in beat.
+      if (newBeat && this.ctx && this.config.audioMode === 'bgm-sync' && !this.bgmLocked && sessionTime < this.duration) {
+        const when = this.ctx.currentTime;
+        const volume = this.config.volume ?? 0.7;
+        playBeat(this.ctx, when, beatIndex, this.chart.beatDur, volume);
+        if (seg !== this.lastSegment) playActionCue(this.ctx, when, seg.phase, volume, seg.breath);
+      }
+      this.lastSegment = seg;
       this.onFrame?.({
         elapsed, dt,
         remaining: Math.max(0, this.duration - sessionTime),

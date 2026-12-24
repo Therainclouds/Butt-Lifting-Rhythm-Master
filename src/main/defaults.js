@@ -8,6 +8,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   },
   reminder: {
     nudgeEveryMinutes: 10,
+    intervalMinutes: 60,
+    snoozeMinutes: 5,
     sound: true,
     volume: 0.55,
     voice: false,
@@ -28,9 +30,12 @@ export const DEFAULT_CONFIG = Object.freeze({
     volume: 0.7
   },
   pet: {
+    visible: true,
+    scale: 100,
     x: null,
     y: null
   },
+  activity: {},
   stats: {
     date: '',
     completedWorkSessions: 0,

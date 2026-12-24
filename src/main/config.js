@@ -28,6 +28,8 @@ export function sanitizeConfig(input = {}) {
   cfg.timer.autoStartNext = Boolean(t.autoStartNext);
 
   cfg.reminder.nudgeEveryMinutes = Math.round(clamp(r.nudgeEveryMinutes, LIMITS.nudgeEveryMinutes, cfg.reminder.nudgeEveryMinutes));
+  cfg.reminder.intervalMinutes = Math.round(clamp(r.intervalMinutes ?? 60, [15, 120], 60));
+  cfg.reminder.snoozeMinutes = Math.round(clamp(r.snoozeMinutes ?? 5, [1, 30], 5));
   cfg.reminder.sound = Boolean(r.sound ?? cfg.reminder.sound);
   cfg.reminder.volume = clamp(r.volume, LIMITS.volume, cfg.reminder.volume);
   cfg.reminder.voice = Boolean(r.voice);
@@ -46,6 +48,8 @@ export function sanitizeConfig(input = {}) {
   cfg.rhythm.voice = Boolean(h.voice ?? cfg.rhythm.voice);
   cfg.rhythm.volume = clamp(h.volume, LIMITS.volume, cfg.rhythm.volume);
 
+  cfg.pet.visible = p.visible !== false;
+  cfg.pet.scale = Math.round(clamp(p.scale ?? 100, [75, 125], 100));
   cfg.pet.x = Number.isFinite(Number(p.x)) && p.x !== null ? Number(p.x) : null;
   cfg.pet.y = Number.isFinite(Number(p.y)) && p.y !== null ? Number(p.y) : null;
 
@@ -54,6 +58,11 @@ export function sanitizeConfig(input = {}) {
   cfg.stats.nudges = Math.max(0, Math.floor(Number(s.nudges) || 0));
   cfg.stats.rhythmSessions = Math.max(0, Math.floor(Number(s.rhythmSessions) || 0));
   cfg.stats.exerciseSeconds = Math.max(0, Math.floor(Number(s.exerciseSeconds) || 0));
+  for (const [date, day] of Object.entries(input.activity || {})) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !day) continue;
+    const count = key => Math.floor(clamp(day[key], [0, Number.MAX_SAFE_INTEGER], 0));
+    cfg.activity[date] = { reminders: count('reminders'), active: count('active'), training: count('training'), seconds: count('seconds') };
+  }
   return cfg;
 }
 
@@ -89,15 +98,12 @@ export class ConfigStore extends EventEmitter {
     this.emit('change', this.get());
     return this.get();
   }
-  addStats(delta) {
-    const today = new Date().toLocaleDateString('sv-SE');
-    const stats = this.data.stats.date === today
-      ? { ...this.data.stats }
-      : { date: today, completedWorkSessions: 0, nudges: 0, rhythmSessions: 0, exerciseSeconds: 0 };
-    for (const [key, value] of Object.entries(delta)) {
-      if (key in stats && Number.isFinite(value)) stats[key] += value;
-    }
-    return this.patch({ stats });
+  recordActivity(key, seconds = 0) {
+    const date = new Date().toLocaleDateString('sv-SE');
+    const day = { reminders: 0, active: 0, training: 0, seconds: 0, ...this.data.activity[date] };
+    day[key]++;
+    day.seconds += seconds;
+    return this.patch({ activity: { ...this.data.activity, [date]: day } });
   }
   save() {
     try {

@@ -1,92 +1,79 @@
 const api = window.api;
-const el = (id) => document.getElementById(id);
-const CIRC = 2 * Math.PI * 70;
-const state = { config: null, rhythmActive: false };
+const el = id => document.getElementById(id);
+const inputs = document.querySelectorAll('[data-path]');
+let history = {};
+let training = false;
 
-function formatMMSS(ms) {
-  const t = Math.max(0, Math.ceil(ms / 1000));
-  return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+function dateKey(date) {
+  return date.toLocaleDateString('sv-SE');
 }
 
-function setValueLabel(path, value) {
-  const key = path.split('.')[1];
-  const node = el('val-' + key);
-  if (!node) return;
-  node.textContent = path === 'reminder.volume' || path === 'rhythm.volume'
-    ? Math.round(value * 100) + '%'
-    : (path === 'timer.workMinutes' ? value + ' 分钟' : value + ' BPM');
+function renderRecords() {
+  const date = new Date();
+  const today = history[dateKey(date)];
+  const total = Object.values(history).reduce((sum, day) => sum + day.seconds, 0);
+  const hasActivity = day => day && day.active + day.training > 0;
+  if (!hasActivity(today)) date.setDate(date.getDate() - 1);
+  let streak = 0;
+  while (hasActivity(history[dateKey(date)])) {
+    streak++;
+    date.setDate(date.getDate() - 1);
+  }
+  el('reminders').textContent = (today?.reminders ?? 0) + ' 次';
+  el('completed').textContent = ((today?.active ?? 0) + (today?.training ?? 0)) + ' 次';
+  el('total-time').textContent = Math.floor(total / 60) + ' 分钟';
+  el('streak').textContent = streak + ' 天';
 }
 
-function renderRhythmButton() {
-  el('btn-rhythm').textContent = state.rhythmActive ? '■  结束本轮节奏' : '▶  随机提臀节奏 · 1 分钟';
-  el('btn-rhythm').classList.toggle('active', state.rhythmActive);
-}
-
-function syncForm(cfg) {
-  document.querySelectorAll('[data-path]').forEach((input) => {
+function renderConfig(cfg) {
+  for (const input of inputs) {
     const [section, key] = input.dataset.path.split('.');
-    const value = cfg[section]?.[key];
-    if (value === undefined) return;
-    if (input.type === 'checkbox') input.checked = Boolean(value);
-    else input.value = value;
-    setValueLabel(input.dataset.path, value);
-  });
-  el('foot-stats').textContent = '今日完成 ' + cfg.stats.rhythmSessions + ' 次';
-  renderRhythmButton();
+    if (input.type === 'checkbox') input.checked = cfg[section][key];
+    else input.value = cfg[section][key];
+  }
+  history = cfg.activity;
+  renderRecords();
 }
 
-function renderTimer(t) {
-  el('time-display').textContent = formatMMSS(t.remainingMs);
-  el('ring-progress').style.strokeDashoffset = (CIRC * Math.min(1, Math.max(0, t.progress))).toFixed(2);
-  el('phase-caption').textContent = t.running
-    ? (t.phase === 'work' ? '专注中 · 久坐记得提臀' : '休息中')
-    : (t.phase === 'work' ? '准备开始专注' : '休息待开始');
-  el('btn-toggle').textContent = t.running ? '暂停' : (t.phase === 'work' ? '开始专注' : '开始休息');
+function renderActivity(activity) {
+  el('activity-status').textContent = activity.muted ? '免打扰已开启'
+    : activity.away ? '离开期间暂停提醒'
+    : activity.due ? '到活动时间啦'
+    : Math.ceil(activity.remainingMs / 60_000) + ' 分钟后提醒';
 }
 
-async function init() {
-  document.querySelector('option[value="bgm-sync"]').textContent = '跟随' + api.musicSource;
-  const s = await api.getState();
-  state.config = s.config;
-  state.rhythmActive = s.rhythmActive;
-  syncForm(s.config);
-  renderTimer(s.timer);
-
-  api.on('app:state', (next) => {
-    state.config = next.config;
-    state.rhythmActive = next.rhythmActive;
-    syncForm(next.config);
-    renderTimer(next.timer);
-  });
-  api.on('config:update', (cfg) => { state.config = cfg; syncForm(cfg); });
-  api.on('timer:update', renderTimer);
-  api.on('timer:state', renderTimer);
-  api.on('timer:phaseChange', () => api.invoke('app:getState').then((next) => {
-    state.config = next.config;
-    syncForm(next.config);
-    renderStatsOnly(next.config.stats);
-  }));
-  api.on('rhythm:start', () => { state.rhythmActive = true; renderRhythmButton(); });
-  api.on('rhythm:stop', () => { state.rhythmActive = false; renderRhythmButton(); });
+function setTraining(active) {
+  training = active;
+  el('btn-rhythm').textContent = active ? '结束本轮训练' : '开始 1 分钟训练';
 }
 
-function renderStatsOnly(stats) {
-  el('foot-stats').textContent = '今日完成 ' + stats.rhythmSessions + ' 次';
-}
-
-document.querySelectorAll('[data-path]').forEach((input) => {
-  const handler = async () => {
+for (const input of inputs) {
+  input.addEventListener('change', async () => {
     const [section, key] = input.dataset.path.split('.');
-    const value = input.type === 'checkbox' ? input.checked
-      : (input.type === 'range' ? Number(input.value) : input.value);
-    setValueLabel(input.dataset.path, value);
-    await api.invoke('config:patch', { [section]: { [key]: value } });
-  };
-  input.addEventListener(input.type === 'range' ? 'input' : 'change', handler);
-});
+    const value = input.type === 'checkbox' ? input.checked : input.value;
+    renderConfig(await api.invoke('config:patch', { [section]: { [key]: value } }));
+  });
+}
 
-el('btn-toggle').addEventListener('click', () => api.invoke('timer:toggle'));
-el('btn-skip').addEventListener('click', () => api.invoke('timer:skip'));
-el('btn-rhythm').addEventListener('click', () => api.invoke(state.rhythmActive ? 'rhythm:stop' : 'rhythm:start', { reason: 'manual' }));
+el('btn-rhythm').addEventListener('click', () => api.invoke(training ? 'rhythm:stop' : 'rhythm:start'));
 el('btn-hide').addEventListener('click', () => window.close());
-init();
+for (const button of document.querySelectorAll('[data-guide]')) {
+  button.addEventListener('click', () => api.invoke('ui:guide', button.dataset.guide));
+}
+
+const state = await api.getState();
+document.querySelector('option[value="bgm-sync"]').textContent = '跟随' + api.musicSource;
+renderConfig(state.config);
+renderActivity(state.activity);
+setTraining(state.rhythmActive);
+api.on('config:update', renderConfig);
+api.on('activity:update', activity => {
+  renderActivity(activity);
+  if (dateKey(new Date()) !== displayedDate) {
+    displayedDate = dateKey(new Date());
+    renderRecords();
+  }
+});
+let displayedDate = dateKey(new Date());
+api.on('rhythm:start', () => setTraining(true));
+api.on('rhythm:stop', () => setTraining(false));

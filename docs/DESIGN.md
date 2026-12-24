@@ -7,8 +7,7 @@ Electron Main (src/main/)
 ├── index.js        生命周期、窗口、托盘、全局快捷键、IPC 编排
 ├── config.js       ConfigStore：校验/裁剪/原子持久化/按天统计
 ├── defaults.js     默认配置与取值上下限（108 BPM）
-├── timer.js        PomodoroTimer：纯逻辑状态机（EventEmitter）
-├── reminders.js    ReminderPolicy：触发、抑制、稍后、升级
+├── activity.js     ActivityClock：累计电脑使用时间、离开判断、稍后与重试
 ├── audio-sync.js   BgmSync：WASAPI 环回采集 + BPM/拍点相位估计
 └── tray.js         托盘菜单与 tooltip
 
@@ -16,8 +15,8 @@ Preload (src/preload/preload.cjs)
 └── contextBridge 白名单通道（含 bgm:status），renderer 无 Node 权限
 
 Renderer
-├── pet/pet.html|css|js        桌面宠物（CC0 布丁猫）+ 黑金邀请卡 + 黑金竖屏单轨节奏
-├── panel/panel.html|css|js    360×520 极简控制面板
+├── pet/pet.html|css|js        3D 屁墩、活动提醒卡、训练与迷你视图
+├── panel/panel.html|css|js    基础设置、活动记录和健康指南
 ├── assets/pudding/            开源 CC0 猫咪素材（svg / css / js / LICENSE-ASSETS.md）
 └── shared/
     ├── audio.js               鼓点（底鼓/军鼓/踩镲）+ 夹住/放松动作音 + 提醒音 + 语音
@@ -26,35 +25,19 @@ Renderer
     └── board.js               DOM 单轨下落看板（金色「夹住」条 + 判定线 + 空白放松）
 ```
 
-核心 `config.js / timer.js / reminders.js / rhythm.js / tracks.js` 不依赖 Electron 或 DOM，可直接用 Node 单测（`npm run check`）。
+核心 `config.js / activity.js / rhythm.js / tracks.js` 不依赖 Electron 或 DOM，可直接用 Node 单测（`npm run check`）。
 
-## 2. 番茄钟状态机
+## 2. 计时与提醒
 
-- `endAt`：运行时的唯一时间基准；`remainingMs`：暂停时冻结剩余值。
-- `tick()`（250ms）：`now < endAt` 检查微提醒刻度；`now >= endAt` 且超时 `> 5s`（休眠）只推进一个阶段并暂停；否则正常 `advance()`。
-- 微提醒 `nextNudgeAt` 锚定阶段起点，暂停顺延暂停时长；跨越多个刻度只发一次并对齐未来刻度；距阶段结束不足 5 秒不提醒。
-- `powerMonitor.suspend` 冻结计时，`resume` 无缝续跑；修改时长只影响下一阶段；手动「跳过」切换阶段后保持暂停。
+- 应用启动即计时。主进程每秒读取系统空闲时间，并监听锁屏、解锁、休眠与恢复。
+- 短暂锁屏或休眠暂停计时。离开满 5 分钟后，恢复时重新开始一个完整间隔。
+- 到期后桌宠展开提醒卡，10 秒后收起。无人处理时按稍后间隔自动再提醒一次。点击「稍后」重新安排提醒，点击「已活动」或完成训练则重新计时。
+- 免打扰、离开电脑和训练期间抑制弹卡。设置页保存本地的每日提醒、活动和训练记录。
 
-## 3. 提醒事件流
-
-```text
-timer.emit(nudge | phaseChange | sleepCatchUp)
-        ▼
-ReminderPolicy.trigger(kind)
-        ├─ 抑制判定：dnd → quietHours → snooze
-        └─ 通过 ──► emit('cue') ──► 布丁猫 waiting + 黑金邀请卡 + 柔和提示音 + Notification(silent:true)
-                              ├─ nudge / workEnd：固定文案「久坐很久了，该提臀了」
-                              ├─ workEnd 且开启自动开始：直接进入 1 分钟节奏
-                              ├─ 20s 未确认 ──► emit('escalate')（仅 1 次，布丁猫 poke）
-                              └─ 45s 后自动 dismiss
-```
-
-宠物窗口三种尺寸由主进程 `PET_SIZES` 锚定右下角扩展/收缩：`compact 128×138`、`invite 286×150`、`rhythm 300×540`；扩展态临时解除鼠标穿透，回到紧凑态恢复用户设定。
-
-## 4. 108 BPM 单轨节奏与 CC0 宠物联动
+## 3. 训练与音频
 
 ### BGM 节拍估计（`src/main/audio-sync.js`）
-1. `system-loopback`（`koffi` + 预编译 `libsystem_loopback`）以 WASAPI loopback 采集系统混音为 48kHz 单声道 Float32 PCM，`excludePid: process.pid` 排除自身。
+1. `system-loopback`（`koffi` + 预编译 `libsystem_loopback`）在 Windows 上使用网易云进程环回采集。其他平台沿用系统环回。只在选用跟拍音源的训练中启动采集线程。
 2. 每 1024 帧（约 21.3ms）计算一阶低通能量 `bass`，取正差分 `flux` 作起音包络，保留 6 秒滑动窗口。
 3. 自适应阈值 `mean + max(0.00008, 1.15σ)` 检测局部峰值，起音间隔 ≥ 220ms。
 4. 对 60–180 BPM 对应滞后区间做自相关，90–140 BPM 给 1.08 先验加权，EMA 平滑 BPM。
@@ -73,9 +56,9 @@ ReminderPolicy.trigger(kind)
 - 坐椅火柴人 SVG 的臀部金色光环随 `is-lift` 放大增亮，大号动作文字「夹住」/「放松」与提示语同步切换；无多轨、无按键、无得分/连击/FEVER。
 - 开源 CC0 布丁猫由 `PuddingCat.create()` 挂载到紧凑态与邀请卡，`PuddingCat.setState()` 统一切换状态：`idle`（待机眨眼）、`work`（专注敲键盘）、`waiting`（久坐提醒抬爪）、`happy`（夹住）、`listen`（放松）、`poke`（点击反馈）；眼睛跟随指针，悬停耳朵竖起。
 
-## 5. 验证
+## 4. 验证
 
 ```bash
-npm run check             # 7 项：配置裁剪/持久化/计时/提醒抑制/108 BPM 谱面/语法与素材
-npx electron . --smoke    # Electron 双窗口加载与首屏状态冒烟
+npm run check             # 活动时钟、记录、谱面、跟拍和脚本检查
+npx electron . --smoke --user-data-dir=./smoke-profile    # 使用独立目录验证提醒与训练流程
 ```

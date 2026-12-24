@@ -89,14 +89,19 @@ const png32 = render(32);
 writeFileSync(join(outDir, 'icon.png'), png256);
 writeFileSync(join(outDir, 'tray.png'), png32);
 // ICO with embedded PNG payload (64x64)
-const icoHeader = Buffer.alloc(6 + 16);
-icoHeader.writeUInt16LE(0, 0);
+const icoImages = [[64, png64], [256, png256]];
+const icoHeader = Buffer.alloc(6 + 16 * icoImages.length);
 icoHeader.writeUInt16LE(1, 2);
-icoHeader.writeUInt16LE(1, 4);
-icoHeader[6] = 64; icoHeader[7] = 64; icoHeader[8] = 0; icoHeader[9] = 0;
-icoHeader.writeUInt16LE(1, 10);
-icoHeader.writeUInt16LE(32, 12);
-icoHeader.writeUInt32LE(png64.length, 14);
-icoHeader.writeUInt32LE(22, 18);
-writeFileSync(join(outDir, 'icon.ico'), Buffer.concat([icoHeader, png64]));
+icoHeader.writeUInt16LE(icoImages.length, 4);
+let imageOffset = icoHeader.length;
+for (const [index, [size, png]] of icoImages.entries()) {
+  const entry = 6 + index * 16;
+  icoHeader[entry] = icoHeader[entry + 1] = size % 256;
+  icoHeader.writeUInt16LE(1, entry + 4);
+  icoHeader.writeUInt16LE(32, entry + 6);
+  icoHeader.writeUInt32LE(png.length, entry + 8);
+  icoHeader.writeUInt32LE(imageOffset, entry + 12);
+  imageOffset += png.length;
+}
+writeFileSync(join(outDir, 'icon.ico'), Buffer.concat([icoHeader, ...icoImages.map(([, png]) => png)]));
 console.log('Generated assets/icon.png, assets/tray.png, assets/icon.ico');

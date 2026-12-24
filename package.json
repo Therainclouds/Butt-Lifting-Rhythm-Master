@@ -24,7 +24,16 @@
       "assets/*.{ico,png,icns}",
       "assets/pidun/pidun-C-motion.glb",
       "assets/pidun/portrait.png",
-      "package.json"
+      "package.json",
+      {
+        "from": "node_modules/three/examples/jsm",
+        "to": "node_modules/three/examples/jsm",
+        "filter": [
+          "loaders/GLTFLoader.js",
+          "utils/BufferGeometryUtils.js",
+          "utils/SkeletonUtils.js"
+        ]
+      }
     ],
     "asarUnpack": [
       "**/system-loopback/prebuilds/**",
